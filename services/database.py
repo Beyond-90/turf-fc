@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
@@ -36,6 +37,21 @@ class NotConfiguredError(DatabaseError):
 
 
 # ---------------------------------------------------------------- configuration
+def _load_dotenv() -> None:
+    """Tiny .env reader (KEY=VALUE lines) for local runs; real environment variables win."""
+    f = Path(__file__).resolve().parents[1] / ".env"
+    if not f.is_file():
+        return
+    for line in f.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, _, v = line.partition("=")
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_load_dotenv()
+
+
 def _secret(name: str) -> str | None:
     try:
         v = st.secrets.get(name)  # may raise if no secrets file exists
