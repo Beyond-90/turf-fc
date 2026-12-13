@@ -520,7 +520,13 @@ end $$;
 -- TURF FC — migration 0003: derived statistics (views). Nothing here is independently editable.
 -- Only matches with status 'full_time' count. Unplayed matches (NULL scores) never count as draws.
 
-create or replace view v_completed_player_stats with (security_invoker = true) as
+-- Views are dropped and recreated (not CREATE OR REPLACE) so this file stays re-runnable after later migrations add columns to the
+-- tables they select from (s.* would otherwise change column order and Postgres refuses to replace the view).
+drop view if exists v_player_career_stats;
+drop view if exists v_completed_player_stats;
+drop view if exists v_league_table;
+
+create view v_completed_player_stats with (security_invoker = true) as
 select s.*, m.match_stage, m.winner_team_id, m.home_team_id, m.away_team_id, m.home_score, m.away_score,
        m.scheduled_start, t.team_name, ss.session_date, ss.name as session_name
 from player_match_stats s
@@ -529,7 +535,7 @@ join sessions ss on ss.id = s.session_id
 join teams t on t.id = s.team_id
 where s.appeared;
 
-create or replace view v_player_career_stats with (security_invoker = true) as
+create view v_player_career_stats with (security_invoker = true) as
 select p.id as player_id, p.name, p.nickname, p.preferred_position,
        count(c.id)                                         as appearances,
        coalesce(sum(c.goals), 0)                           as goals,
@@ -546,7 +552,7 @@ left join v_completed_player_stats c on c.player_id = p.id
 group by p.id;
 
 -- Raw league table (points, GD, GF). Head-to-head / admin tie-break ordering is applied in services/tournament.py.
-create or replace view v_league_table with (security_invoker = true) as
+create view v_league_table with (security_invoker = true) as
 with r as (
   select session_id, home_team_id as team_id, home_score as gf, away_score as ga from matches
    where match_stage = 'league' and status = 'full_time'
@@ -565,6 +571,8 @@ select t.session_id, t.id as team_id, t.team_name,
        count(*) filter (where r.gf > r.ga) * 3 + count(*) filter (where r.gf = r.ga) as points
 from teams t left join r on r.team_id = t.id and r.session_id = t.session_id
 group by t.session_id, t.id, t.team_name;
+
+grant select on v_completed_player_stats, v_player_career_stats, v_league_table to anon, authenticated;
 
 -- ===== 0004_policies.sql =====
 -- TURF FC — migration 0004: Row Level Security.
@@ -877,7 +885,10 @@ end $$;
 -- with this (email-confirmed) address. Add more owners the same way, lower-case.
 insert into admin_allowlist (email) values ('soham.dutta1234@gmail.com') on conflict do nothing;
 
--- ===== seed.sql =====
+-- ===== seed.sql (only runs when the database has no sessions yet) =====
+do $seed$ begin
+  if not exists (select 1 from sessions) then
+    execute $seed_sql$
 -- TURF FC — initial seed (idempotent: safe to run many times). Run AFTER the migrations.
 -- Creates the player registry and ONE draft session with the three auction squads. No scores, no fixtures, no history.
 -- Team captains are recorded by name only (captain_is_playing = false). Edit in Admin → Sessions / Auction & Squads.
@@ -912,3 +923,7 @@ join teams t on t.session_id = '00000000-0000-4000-8000-000000000001' and t.team
 join players p on lower(trim(p.name)) = lower(trim(v.player))
 where not exists (select 1 from squads q where q.session_id = '00000000-0000-4000-8000-000000000001' and q.player_id = p.id);
 -- (NOT EXISTS rather than ON CONFLICT: BEFORE-INSERT validation triggers fire even when a conflict would skip the row.)
+
+    $seed_sql$;
+  end if;
+end $seed$;

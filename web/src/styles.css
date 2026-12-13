@@ -146,13 +146,13 @@ a{color:var(--lime);}
 @keyframes pop{0%{transform:scale(.6);opacity:.2;}70%{transform:scale(1.18);}100%{transform:scale(1);opacity:1;}}
 @keyframes pulse{0%,100%{opacity:1;}50%{opacity:.25;}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;}}
-html,body{overflow-x:hidden;}
+html,body{overflow-x:clip;}   /* clip (not hidden): hidden turns body into a scroll container that swallows wheel/trackpad scrolling */
 
 
 /* ===================== React app base ===================== */
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
 html,body,#root{min-height:100%;}
-body{margin:0;background:var(--bg);color:var(--text);font-family:var(--body);-webkit-font-smoothing:antialiased;overscroll-behavior-y:none;}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--body);-webkit-font-smoothing:antialiased;}
 .app{max-width:1040px;margin:0 auto;padding:.8rem .85rem calc(6.6rem + env(safe-area-inset-bottom));}
 h1,h2,h3,h4{font-family:var(--head);letter-spacing:.02em;text-transform:uppercase;font-weight:700;margin:0;}
 h5{font-family:var(--head);text-transform:uppercase;letter-spacing:.05em;font-size:1.05rem;margin:.9rem 0 .3rem;}

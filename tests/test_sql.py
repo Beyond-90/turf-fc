@@ -289,3 +289,23 @@ def test_admin_invites_and_owner_allowlist(db, admin):
         As(db, "authenticated", nope).q("select claim_admin_access(%s)", (code2,))
     # the new admin can now write
     assert As(db, "authenticated", newbie).q("insert into players (name) values ('Invited Admin Test') returning 1")
+
+
+def test_setup_script_can_be_run_again_on_an_existing_database(db):
+    """Regression: re-running setup_everything.sql failed with 'cannot change name of view column' once a later migration had
+    added a column (is_goalkeeper) to a table selected with s.* in a view."""
+    for f in sorted((ROOT / "database/migrations").glob("*.sql")):
+        db.cursor().execute(f.read_text())
+    db.cursor().execute((ROOT / "database/bootstrap_owner.sql").read_text())
+    db.cursor().execute((ROOT / "database/seed.sql").read_text())
+    assert sql(db, "select count(*) from v_player_career_stats")[0][0] == sql(db, "select count(*) from players")[0][0]
+    assert sql(db, "select count(*) from v_league_table")[0][0] == sql(db, "select count(*) from teams")[0][0]
+    assert any(c[0] == "is_goalkeeper" for c in sql(db, "select column_name from information_schema.columns where table_name='v_completed_player_stats'"))
+
+
+def test_setup_scripts_never_load_sample_data_into_a_database_that_has_sessions(db):
+    """Regression: the sample draft squads blew the budget check on a live database (and would have re-added deleted players)."""
+    before = (sql(db, "select count(*) from players")[0][0], sql(db, "select count(*) from squads")[0][0], sql(db, "select count(*) from sessions")[0][0])
+    for name in ("setup_everything.sql", "upgrade_existing_database.sql"):
+        db.cursor().execute((ROOT / "database" / name).read_text())
+    assert (sql(db, "select count(*) from players")[0][0], sql(db, "select count(*) from squads")[0][0], sql(db, "select count(*) from sessions")[0][0]) == before
