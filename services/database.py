@@ -178,10 +178,63 @@ def sign_in(email: str, password: str, invite_code: str | None = None) -> None:
             raise DatabaseError(getattr(exc, "message", None) or "This account is not an administrator.") from exc
     st.session_state[SESSION_KEY] = {"access_token": s.access_token, "refresh_token": s.refresh_token,
                                      "expires_at": s.expires_at, "email": email.strip()}
+    _remember(s.refresh_token)
 
 
 def sign_out() -> None:
     st.session_state.pop(SESSION_KEY, None)
+    st.session_state["_cookie_op"] = ("", 0)  # forget the remembered login on this device
+
+
+# ---- "stay signed in": the refresh token is remembered in a browser cookie (30 days) and used to restore the session
+COOKIE = "turf_rt"
+_COOKIE_DAYS = 30
+
+
+def _remember(refresh_token: str) -> None:
+    st.session_state["_cookie_op"] = (refresh_token, _COOKIE_DAYS * 86400)
+
+
+def flush_cookie() -> None:
+    """Write any pending cookie change to the browser. Call once at the end of every run (app.py)."""
+    op = st.session_state.pop("_cookie_op", None)
+    if op is None:
+        return
+    import json
+
+    import streamlit.components.v1 as components
+    value, max_age = op
+    components.html(
+        "<script>try{var d=window.parent.document;var sec=window.parent.location.protocol==='https:'?';Secure':'';"
+        f"d.cookie={json.dumps(COOKIE)}+'='+encodeURIComponent({json.dumps(value)})+';path=/;max-age={max_age};SameSite=Lax'+sec;"
+        "}catch(e){}</script>", height=0)
+
+
+def restore_login() -> None:
+    """On a fresh page load, silently sign the admin back in from the remembered cookie."""
+    if SESSION_KEY in st.session_state or st.session_state.get("_restore_tried"):
+        return
+    st.session_state["_restore_tried"] = True
+    try:
+        rt = st.context.cookies.get(COOKIE)
+    except Exception:  # noqa: BLE001
+        rt = None
+    if not rt:
+        return
+    try:
+        client = _new_client()
+        s = client.auth.refresh_session(rt).session
+        client.postgrest.auth(s.access_token)
+        if client.rpc("is_admin").execute().data is not True:
+            raise NotAuthorisedError("not an admin")
+        user = client.auth.get_user(s.access_token)
+        email = getattr(getattr(user, "user", None), "email", "") or ""
+    except Exception:  # noqa: BLE001  (expired/revoked token, network) -> just stay signed out
+        st.session_state["_cookie_op"] = ("", 0)
+        return
+    st.session_state[SESSION_KEY] = {"access_token": s.access_token, "refresh_token": s.refresh_token,
+                                     "expires_at": s.expires_at, "email": email}
+    _remember(s.refresh_token)
 
 
 def _admin_client():
@@ -194,6 +247,7 @@ def _admin_client():
             res = client.auth.refresh_session(sess["refresh_token"])
             s = res.session
             sess.update(access_token=s.access_token, refresh_token=s.refresh_token, expires_at=s.expires_at)
+            _remember(s.refresh_token)
         except Exception as exc:  # noqa: BLE001
             sign_out()
             raise NotAuthorisedError("Your session expired. Please sign in again.") from exc

@@ -90,15 +90,16 @@ def _squad_editor(sid: str) -> None:
     rows = [x for x in ds.session_squads(sid)]
     rows.sort(key=lambda x: (list(tname).index(x["team_id"]) if x["team_id"] in tname else 99, -x["auction_price"]))
     df = pd.DataFrame([{"Player": ds.players[x["player_id"]]["name"], "Team": tname.get(x["team_id"], "?"), "Price": int(x["auction_price"]),
-                        "Position": x.get("assigned_position") or "", "Captain": bool(x.get("is_captain")), "Remove": False} for x in rows],
+                        "Position": x.get("assigned_position") or "", "GK": x.get("assigned_position") == "GK", "Captain": bool(x.get("is_captain")), "Remove": False} for x in rows],
                       index=[x["id"] for x in rows])
-    st.markdown("**Edit squads** — change a cell, then Save. Pick another Team to transfer; tick Remove to drop a player.")
+    st.markdown("**Edit squads** — change a cell, then Save. Tick GK once for a team's regular goalkeeper; pick another Team to transfer; tick Remove to drop a player.")
     ver = st.session_state.setdefault("se_ver", 0)
     edited = st.data_editor(df, key=f"se_{sid}_{ver}", use_container_width=True, num_rows="fixed", column_config={
         "Player": st.column_config.TextColumn(disabled=True),
         "Team": st.column_config.SelectboxColumn(options=list(tid_by_name), required=True),
         "Price": st.column_config.NumberColumn(min_value=0, step=1, format="%d"),
         "Position": st.column_config.SelectboxColumn(options=POSITIONS),
+        "GK": st.column_config.CheckboxColumn(help="Team's regular goalkeeper — pre-selected in every match"),
         "Captain": st.column_config.CheckboxColumn(), "Remove": st.column_config.CheckboxColumn()})
     over = False
     summary = []
@@ -115,8 +116,13 @@ def _squad_editor(sid: str) -> None:
         for sq_id in df.index:
             a, b = df.loc[sq_id], edited.loc[sq_id]
             if not a.equals(b):
+                pos = b["Position"] or None
+                if b["GK"] and not a["GK"]:
+                    pos = "GK"
+                elif a["GK"] and not b["GK"] and pos == "GK":
+                    pos = None
                 changed.append({"id": sq_id, "team_id": tid_by_name[b["Team"]], "auction_price": int(b["Price"]),
-                                "assigned_position": b["Position"] or None, "is_captain": bool(b["Captain"]), "remove": bool(b["Remove"])})
+                                "assigned_position": pos, "is_captain": bool(b["Captain"]), "remove": bool(b["Remove"])})
         if not changed:
             st.info("No changes to save.")
         elif run_write(lambda: db.rpc("update_squad_rows", {"p_session": sid, "p_rows": changed}), f"{len(changed)} change(s) saved"):

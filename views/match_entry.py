@@ -61,11 +61,15 @@ def _init(mid: str, m: dict, ds: Dataset, squads: list[dict]) -> None:
     st.session_state[_k(mid, "status")] = "full_time" if m["status"] == "scheduled" else m["status"]
     existing = {s["player_id"]: s for s in ds.stats if s["match_id"] == mid}
     for tid in (m["home_team_id"], m["away_team_id"]):
-        st.session_state[_k(mid, "gk", tid)] = next((p for p, x in existing.items() if x["team_id"] == tid and x.get("is_goalkeeper")), None)
+        gk = next((p for p, x in existing.items() if x["team_id"] == tid and x.get("is_goalkeeper")), None)
+        if gk is None and not any(x["team_id"] == tid for x in existing.values()):
+            # nothing recorded yet for this team: default to the squad's regular keeper (set once in Auction & Squads)
+            gk = next((q["player_id"] for q in squads if q["team_id"] == tid and q.get("assigned_position") == "GK"), None)
+        st.session_state[_k(mid, "gk", tid)] = gk
     for q in squads:
         s = existing.get(q["player_id"])
         pid = q["player_id"]
-        st.session_state[_k(mid, pid, "app")] = bool(s)
+        st.session_state[_k(mid, pid, "app")] = bool(s) or pid in {st.session_state[_k(mid, "gk", t)] for t in (m["home_team_id"], m["away_team_id"])} - {None}
         st.session_state[_k(mid, pid, "g")] = s["goals"] if s else 0
         st.session_state[_k(mid, pid, "a")] = s["assists"] if s else 0
         st.session_state[_k(mid, pid, "y")] = s["yellow_cards"] if s else 0
@@ -126,7 +130,7 @@ def match_entry(mid: str) -> None:
             opts = [None] + [q["player_id"] for q in squads if q["team_id"] == team["id"]]
             col.selectbox(f'{team["team_name"]} GK', opts, key=_k(mid, "gk", team["id"]), format_func=lambda i: "— none —" if i is None else ds.players[i]["name"], placeholder="Select GK",
                           on_change=_gk_changed, args=(mid, team["id"]))
-        st.caption("A recorded goalkeeper gets a clean sheet automatically when their team concedes 0 in a full-time match.")
+        st.caption("Pre-filled from the team's regular keeper (set once under Auction & Squads → Edit squads → GK); change here only if someone else keeps today. A recorded goalkeeper gets a clean sheet automatically when their team concedes 0 in a full-time match.")
         st.markdown("##### Players")
         tabs = st.tabs(["Played", "Goals", "Assists", "Yellow", "Red"])
         by_team = [(home, [q for q in squads if q["team_id"] == home["id"]]), (away, [q for q in squads if q["team_id"] == away["id"]])]

@@ -20,6 +20,19 @@ DEFAULT_TEAMS = [("Team Dimpy", "#3B82F6"), ("Team Rongeet", "#EF4444"), ("Team 
 POSITIONS = ["", "GK", "DEF", "MID", "FWD"]
 
 
+def time_ampm(label: str, default: dtime, key: str, container=None) -> dtime:
+    """12-hour time picker: hour, minute and AM/PM dropdowns (no typing, so no format errors)."""
+    box = container or st
+    box.caption(label)
+    h24, mi = default.hour, default.minute
+    c1, c2, c3 = box.columns([1, 1, 1])
+    hour = c1.selectbox("Hour", list(range(1, 13)), index=((h24 % 12) or 12) - 1, key=f"{key}_h", label_visibility="collapsed")
+    mins = sorted(set(range(0, 60, 5)) | {mi})
+    minute = c2.selectbox("Minute", mins, index=mins.index(mi), format_func=lambda m: f"{m:02d}", key=f"{key}_m", label_visibility="collapsed")
+    ampm = c3.selectbox("AM/PM", ["AM", "PM"], index=1 if h24 >= 12 else 0, key=f"{key}_p", label_visibility="collapsed")
+    return dtime((hour % 12) + (12 if ampm == "PM" else 0), minute)
+
+
 def _login() -> None:
     section("Administrator", "sign in")
     st.caption("Viewing never needs a login. Admins sign in; new admins create an account using an invite link from an existing admin.")
@@ -123,7 +136,7 @@ def _create_session(ds: Dataset) -> None:
         name = st.text_input("Tournament name", placeholder="December Tournament", key="cs_name")
         c1, c2 = st.columns(2)
         date = c1.date_input("Date", now_ist().date(), key="cs_date")
-        start = c2.time_input("Booking start", dtime(17, 0), step=300, key="cs_start")
+        start = time_ampm("Booking start", dtime(17, 0), "cs_start", c2)
         venue = c1.text_input("Turf / venue", key="cs_venue")
         booking = c2.number_input("Booking length (min)", 30, 720, 210, step=5, key="cs_booking")
 
@@ -236,7 +249,7 @@ def _manage_session(ds: Dataset, s: dict) -> None:
         c1, c2 = st.columns(2)
         date = c1.date_input("Date", parse_date(s["session_date"]))
         venue = c2.text_input("Venue", s["venue"])
-        start = c1.time_input("Booking start", parse_time(s["start_time"]), step=300)
+        start = time_ampm("Booking start", parse_time(s["start_time"]), f"ed_start_{sid}", c1)
         booking = c2.number_input("Booking (min)", 30, 600, s["booking_duration"], step=5)
         fmt = st.selectbox("Format", list(FORMATS), index=list(FORMATS).index(s["tournament_format"]) if s["tournament_format"] in FORMATS else 0,
                            format_func=lambda k: FORMATS[k]["label"])

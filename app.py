@@ -14,6 +14,9 @@ from views.players import render_players  # noqa: E402
 from views.sessions import render_sessions  # noqa: E402
 
 inject_css()
+from services import database as _db  # noqa: E402
+
+_db.restore_login()
 
 
 def _on_streamlit_cloud() -> bool:
@@ -42,3 +45,5 @@ if page in SECONDARY:
 else:
     {"home": render_home, "matches": render_matches, "sessions": render_sessions,
      "players": render_players, "leaders": render_leaderboards}[page]()
+
+_db.flush_cookie()

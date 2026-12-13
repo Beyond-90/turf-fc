@@ -297,3 +297,39 @@ def test_create_tournament_by_pasting_roster_and_bulk_squad_edit():
     at.run()
     assert not at.exception, [e.value for e in at.exception]
     assert any("Edit squads" in m.value for m in at.markdown)
+
+
+def test_squad_goalkeeper_is_prefilled_in_every_match_and_time_picker_is_12h():
+    conn = devdb.start()
+    cur = conn.cursor()
+    sid = devdb.as_admin(conn, "select create_session_with_teams(%s::jsonb, %s::jsonb)", (
+        json.dumps({"name": "[TEST] GK default", "session_date": "2026-04-02"}),
+        json.dumps([{"team_name": "D A"}, {"team_name": "D B"}, {"team_name": "D C"}])))[0][0]
+    cur.execute("select id from teams where session_id=%s order by sort_order", (sid,))
+    ta, tb, tc = [r[0] for r in cur.fetchall()]
+    cur.execute("select id from players order by name desc limit 4")
+    pl = [r[0] for r in cur.fetchall()]
+    for i, p in enumerate(pl):
+        pos = "GK" if i in (1, 2) else None
+        devdb.as_admin(conn, "insert into squads (session_id, team_id, player_id, auction_price, assigned_position) values (%s,%s,%s,0,%s)",
+                       (sid, ta if i < 2 else tb, p, pos), fetch=False)
+    from datetime import date, time
+    from services.fixtures import Timing, fixtures_to_payload, generate_fixtures
+    from services.timeutil import combine_ist
+    fx = generate_fixtures([str(ta), str(tb), str(tc)], Timing(start=combine_ist(date(2026, 4, 2), time(18, 30))))
+    devdb.as_admin(conn, "select replace_fixtures(%s,%s::jsonb)", (sid, json.dumps(fixtures_to_payload(fx))))
+    cur.execute("select id from matches where session_id=%s and match_number=1", (sid,))
+    mid = cur.fetchone()[0]
+    at = _login(run("admin", mc_session=sid))
+    at = _open_entry(at, mid)
+    k = lambda *p: "me_" + mid + "_" + "_".join(str(x) for x in p)  # noqa: E731
+    assert at.session_state[k("gk", ta)] == pl[1] and at.session_state[k("gk", tb)] == pl[2]
+    assert at.session_state[k(pl[1], "app")] and not at.session_state[k(pl[0], "app")]
+    # 12-hour picker on the create form: 6 / 30 / PM -> 18:30
+    at = _login(run("admin"))
+    assert [o for o in at.selectbox(key="cs_start_p").options] == ["AM", "PM"]
+    at.selectbox(key="cs_start_h").select(6)
+    at.selectbox(key="cs_start_m").select(30)
+    at.selectbox(key="cs_start_p").select("PM")
+    at.run()
+    assert not at.exception
