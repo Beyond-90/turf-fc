@@ -10,8 +10,11 @@ pinned: false
 
 # TURF FC ⚽ — football tournament & player records
 
-Mobile-first Streamlit app for our turf sessions: sessions, auction squads, fixtures, live scores, player stats, leaderboards and permanent history.
-Stack: **Streamlit + Python**, **Supabase** (Postgres + Auth + Row Level Security), hosted free on **Streamlit Community Cloud**.
+Mobile-first app for our turf sessions: sessions, auction squads, fixtures, live scores, player stats, leaderboards and permanent history.
+
+**Frontend: React + TypeScript (`web/`)** — fast, installable, live-synced, hosted free on Cloudflare Pages (no card, never sleeps).
+**Backend: Supabase** (Postgres + Auth + Row Level Security + Realtime). The browser talks to Supabase directly; there is no app server.
+The previous Streamlit frontend (`app.py`, `views/`, `services/`) is still in the repo as the legacy version (sections 3b/3 below) and its Python logic is what the React port is tested against.
 
 Everyone with the URL can *view*. Only signed-in administrators can *change* anything — enforced by the database (RLS), not by hiding buttons.
 
@@ -30,12 +33,31 @@ Admin → Sessions → **Create a new tournament**: set name/date/format and tim
 Squads afterwards: More → Auction & Squads → **Edit squads** table (transfer, price, position, captain, remove — saved atomically).
 
 ## 2. Run locally
+
+### React app (recommended) — needs Node 18+
+```bash
+cd web
+cp .env.example .env     # set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY (Project Settings → API; anon *public* key only). .env is git-ignored.
+npm install
+npm run dev              # http://localhost:5173  (open it on your phone via the "Network" URL Vite prints, same Wi-Fi)
+```
+Other commands: `npm test` (38 tests) · `npm run build` (type-check + production build in `web/dist`) · `npm run preview` (serve the build at :4173).
+Before the first run, make sure the database is up to date: Supabase → SQL Editor → run `database/setup_everything.sql` (includes migration 0008, which turns on live updates between devices).
+
+### Legacy Streamlit app
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .streamlit/secrets.toml.example .streamlit/secrets.toml   # fill in URL + anon key (file is git-ignored)
 streamlit run app.py
 ```
+
+## 3a. Deploy the React app on Cloudflare Pages (free, no card, never sleeps)
+1. Cloudflare dashboard → **Workers & Pages → Create → Pages → Connect to Git** → pick the repo and the `react-frontend` branch (or `main` once merged).
+2. Build settings: **Root directory** `web` · **Build command** `npm run build` · **Build output directory** `dist`.
+3. **Environment variables**: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public values; never the `service_role` key).
+4. Deploy. Then Supabase → **Authentication → URL Configuration**: set *Site URL* to the new `https://<project>.pages.dev` address so confirmation emails link back correctly.
+5. Netlify/Vercel work the same way (`web/public/_redirects` handles deep links on Cloudflare/Netlify).
 
 ## 3b. Deploy on Hugging Face Spaces (free, no card, no badge)
 1. huggingface.co → sign up → **New Space** → SDK **Docker** (blank) → Public.
@@ -56,7 +78,7 @@ streamlit run app.py
 * When all six league games are in, **Set final** appears (tie-break UI if teams are inseparable). Penalties never count as goals. **Complete session** crowns the champion; completed sessions are read-only until explicitly reopened (Sessions → open → *Reopen for corrections*).
 * Cards are per-match only: no carry-over, no automatic suspensions.
 * Rules: Pts → GD → GF → head-to-head → admin tie-break; never alphabetical.
-* Admin login lasts for the browser session (a page reload signs you out — by design, nothing is stored in the browser).
+* React app: admin login is remembered on the device (auto-refreshing Supabase session), so reloads keep you signed in; use *Sign out* on shared devices. (The legacy Streamlit app signed you out on reload.)
 
 ## 5. Backup & restore
 * **Quick**: Admin → Export (CSV per table / full Excel) after every session.
@@ -67,8 +89,13 @@ streamlit run app.py
 
 ## 6. Tests
 ```bash
+# React app
+cd web && npm test            # parity with the Python logic (250 random leagues etc.) + UI tests (match entry, 12-hour picker, create tournament)
+# Python / database
 pip install -r requirements-dev.txt
 python -m pytest -q
+# after changing anything in services/*.py, refresh the golden vectors the React tests compare against:
+python scripts/export_parity_fixtures.py
 ```
 * `test_fixtures/standings/statistics/auction/validation`: pure business logic.
 * `test_sql.py`: the real migrations, seed, RLS, RPCs, optimistic locking against a throw-away **local Postgres** (`pgserver`) with Supabase's `auth` schema stubbed.
@@ -79,14 +106,14 @@ python -m pytest -q
 These cannot be proven locally; please tick them off after deploying:
 - [ ] Owner sign-up → email confirmation → sign-in makes you admin; an invite link works exactly once; a random account stays read-only.
 - [ ] With the anon key only (e.g. `curl` PostgREST `POST /rest/v1/players`) writes are rejected (RLS is tested on local Postgres roles, not over HTTP).
-- [ ] A score saved on one phone appears on another (up to ~15 s, or instantly after ⟳ Refresh).
+- [ ] A score saved on one phone appears on another within a second or two (needs migration 0008; otherwise within 60 s or after ⟳ Refresh).
 - [ ] Data survives closing the browser / restarting the app.
 - [ ] Run `database/setup_everything.sql` again after pulling updates (adds migration 0006: goalkeeper per match).
 - [ ] Layout check on a real iPhone Safari / Android Chrome (verified in headless Chromium at 360, 390 and 1280 px: no horizontal overflow).
 - [ ] Web fonts load (Barlow Condensed/Inter from Google Fonts; falls back to system fonts if blocked).
 
 ## Layout
-`app.py` router · `views/` pages · `components/` HTML/SVG UI · `services/` logic (`database.py` is the only network code) · `database/` migrations + seed · `assets/styles.css` · `tests/` · `scripts/` backup & dev tools. Design notes: `IMPLEMENTATION_PLAN.md`.
+`web/` React app (`src/domain` logic, `src/pages`, `src/components`, `src/data` Supabase + auth) · legacy Streamlit: `app.py` router · `views/` pages · `components/` HTML/SVG UI · `services/` logic (`database.py` is the only network code) · `database/` migrations + seed · `assets/styles.css` · `tests/` · `scripts/` backup & dev tools. Design notes: `IMPLEMENTATION_PLAN.md`.
 
 ## Team passcode login (internal use)
 
