@@ -22,8 +22,13 @@ def render(markup: str) -> None:
     st.markdown(compact(markup), unsafe_allow_html=True)
 
 
+@st.cache_resource(show_spinner=False)
+def _css() -> str:
+    return (ROOT / "assets" / "styles.css").read_text()
+
+
 def inject_css() -> None:
-    css = (ROOT / "assets" / "styles.css").read_text()
+    css = _css()
     st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
 
 

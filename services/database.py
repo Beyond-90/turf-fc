@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import streamlit as st
@@ -97,7 +98,9 @@ def load_snapshot() -> dict:
     """All tables (the data set is small) + fetch timestamp. Cached briefly; cleared after every write."""
     try:
         client = _public_client()
-        snap = {t: _fetch_table(client, t) for t in TABLES + ["app_settings"]}
+        names = TABLES + ["app_settings"]
+        with ThreadPoolExecutor(max_workers=len(names)) as pool:  # one round trip's worth of latency, not eight
+            snap = dict(zip(names, pool.map(lambda t: _fetch_table(client, t), names)))
     except NotConfiguredError:
         raise
     except Exception as exc:  # noqa: BLE001

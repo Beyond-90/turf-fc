@@ -14,6 +14,23 @@ from views.players import render_players  # noqa: E402
 from views.sessions import render_sessions  # noqa: E402
 
 inject_css()
+
+
+def _on_streamlit_cloud() -> bool:
+    try:
+        return str(st.context.url).split("/")[2].endswith("streamlit.app")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+if _on_streamlit_cloud():
+    # Community Cloud overlays its own "Hosted with Streamlit" badge (outside our page, so CSS can't hide it).
+    # Lift the nav above it and fill the strip underneath so nothing is covered.
+    st.markdown('''<style>
+    .st-key-bottomnav{bottom:58px!important;}
+    .st-key-bottomnav::after{content:"";position:absolute;left:0;right:0;top:100%;height:60px;background:#090F0C;}
+    .block-container{padding-bottom:calc(10.5rem + env(safe-area-inset-bottom))!important;}
+    </style>''', unsafe_allow_html=True)
 page = bottom_nav()
 
 if page in SECONDARY:
