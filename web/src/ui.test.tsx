@@ -107,7 +107,8 @@ describe("12-hour time picker", () => {
 });
 
 import { fireEvent } from "@testing-library/react";
-import { CreateTournament } from "./pages/Admin";
+import { CreateTournament, ManageSession } from "./pages/Admin";
+import * as api from "./lib/api";
 
 describe("create tournament from a pasted team list", () => {
   it("sends the December Tournament: 3 teams, double round robin + final inside the 210 min booking", async () => {
@@ -129,5 +130,40 @@ describe("create tournament from a pasted team list", () => {
     const last = a.p_fixtures[6], first = a.p_fixtures[0];
     const mins = (new Date(last.scheduled_end).getTime() - new Date(first.scheduled_start).getTime()) / 60000;
     expect(mins + 27.5).toBe(210);                                // matches + gaps + buffer fill the booking exactly
+  });
+});
+
+describe("changing the session start time", () => {
+  const base = (matchOverrides: object = {}) => new Dataset({
+    players: [], squads: [], player_match_stats: [], session_results: [],
+    sessions: [{ id: "s", name: "December Tournament", session_date: "2026-12-13", venue: "Axis", start_time: "06:30:00", booking_duration: 210, tournament_format: "single_round_robin_final",
+      half_duration: 11, halftime_duration: 1.5, match_break_duration: 3, buffer_duration: 27.5, auction_budget: 120, final_required: false, status: "ongoing" } as any],
+    teams: ["tA", "tB", "tC"].map((id, i) => ({ id, session_id: "s", team_name: `Team ${i}`, primary_colour: "#111", secondary_colour: "#fff", sort_order: i })) as any,
+    matches: [{ id: "m1", session_id: "s", match_number: 1, match_stage: "league", home_team_id: "tA", away_team_id: "tB", status: "scheduled", home_score: null, away_score: null, version: 1,
+      scheduled_start: "2026-12-13T01:00:00Z", scheduled_end: "2026-12-13T01:25:00Z", ...matchOverrides }] as any,
+  });
+  const open = (d: Dataset) => render(<MemoryRouter><ToastProvider><ManageSession ds={d} s={d.sessions.get("s")!} /></ToastProvider></MemoryRouter>);
+
+  it("moves the unplayed fixtures to the new time when AM is changed to PM", async () => {
+    const u = userEvent.setup();
+    const update = vi.mocked(api.update); update.mockClear();
+    open(base());
+    await u.selectOptions(screen.getByLabelText("Booking start AM or PM"), "PM");
+    await u.click(screen.getByRole("button", { name: "Save session" }));
+    await waitFor(() => expect(rpcMock).toHaveBeenCalledTimes(1));
+    expect(update.mock.calls[0][2]).toMatchObject({ start_time: "18:30" });
+    const [name, a] = rpcMock.mock.calls[0] as [string, any];
+    expect(name).toBe("replace_fixtures");
+    expect(new Date(a.p_matches[0].scheduled_start).toISOString()).toBe("2026-12-13T13:00:00.000Z");   // 18:30 IST
+    expect(a.p_matches).toHaveLength(3);
+  });
+
+  it("leaves fixtures alone once a match has been played", async () => {
+    const u = userEvent.setup();
+    open(base({ status: "full_time", home_score: 1, away_score: 0 }));
+    await u.selectOptions(screen.getByLabelText("Booking start AM or PM"), "PM");
+    await u.click(screen.getByRole("button", { name: "Save session" }));
+    expect(await screen.findByText(/existing fixture times were not changed/)).toBeTruthy();
+    expect(rpcMock).not.toHaveBeenCalled();
   });
 });

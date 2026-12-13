@@ -147,7 +147,7 @@ export function CreateTournament({ ds }: { ds: Dataset }) {
 }
 
 // ------------------------------------------------------------------ manage session
-function ManageSession({ ds, s }: { ds: Dataset; s: Session }) {
+export function ManageSession({ ds, s }: { ds: Dataset; s: Session }) {
   const write = useWrite();
   const locked = s.status === "completed";
   const [f, setF] = useState(() => ({ name: s.name, date: s.session_date, venue: s.venue, start: s.start_time.slice(0, 5), booking: Number(s.booking_duration), fmt: s.tournament_format, half: Number(s.half_duration), ht: Number(s.halftime_duration),
@@ -165,8 +165,17 @@ function ManageSession({ ds, s }: { ds: Dataset; s: Session }) {
     e.preventDefault();
     let buf = f.buf;
     if (f.autobuf) { const nl = ids.length >= 2 ? generateFixtures(ids, timing(), f.fmt, false).length : 0; buf = autoBuffer({ start: combineIst(f.date, f.start), booking: f.booking, half: f.half, halftime: f.ht, break: f.brk, buffer: 0 }, nl, f.final); }
-    await write(() => update("sessions", { id: s.id }, { name: f.name.trim(), session_date: f.date, venue: f.venue.trim(), start_time: f.start, booking_duration: Math.round(f.booking), tournament_format: f.fmt, half_duration: f.half,
-      halftime_duration: f.ht, match_break_duration: f.brk, buffer_duration: buf, auction_budget: Math.round(f.budget), final_required: f.final, status: f.status }), "Session saved");
+    // Fixtures keep their own stored times, so a changed time/format/length must be re-applied to them.
+    // Only done while nothing has been played; once results exist the fixtures stay untouched.
+    const reschedule = !played && matches.length > 0 && ids.length >= 2;
+    const newTiming: Timing = { start: combineIst(f.date, f.start), booking: Math.round(f.booking), half: f.half, halftime: f.ht, break: f.brk, buffer: buf };
+    await write(async () => {
+      await update("sessions", { id: s.id }, { name: f.name.trim(), session_date: f.date, venue: f.venue.trim(), start_time: f.start, booking_duration: Math.round(f.booking), tournament_format: f.fmt, half_duration: f.half,
+        halftime_duration: f.ht, match_break_duration: f.brk, buffer_duration: buf, auction_budget: Math.round(f.budget), final_required: f.final, status: f.status });
+      if (reschedule) await rpc("replace_fixtures", { p_session: s.id, p_matches: fixturesToPayload(generateFixtures(ids, newTiming, f.fmt, f.final)) });
+    }, reschedule ? "Session saved and fixtures rescheduled"
+      : played && (f.start !== s.start_time.slice(0, 5) || f.date !== s.session_date) ? "Saved. Matches already have results, so existing fixture times were not changed."
+      : "Session saved");
   }
   return <div className="stack">
     {locked && <Banner kind="warn">This session is completed (read-only). Reopen it from Sessions to change anything.</Banner>}
