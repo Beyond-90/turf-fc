@@ -1,0 +1,252 @@
+"""The ONLY module that talks to Supabase. Everything else works on plain dicts.
+
+* Reads use the public anon key (RLS = read-only) and are cached for a few seconds.
+* Writes use the signed-in administrator's JWT, so Postgres RLS / RPC checks run as that admin.
+* There is deliberately NO fallback database: if Supabase is unreachable we raise DatabaseError and the UI says so.
+"""
+from __future__ import annotations
+
+import os
+from datetime import datetime, timezone
+
+import streamlit as st
+
+from .statistics import TABLES
+
+READ_TTL_SECONDS = 15
+PAGE = 1000
+ORDER_BY = {"session_results": "session_id", "app_settings": "key"}
+
+
+class DatabaseError(Exception):
+    """Any failure talking to the database; message is safe to show to users."""
+
+
+class ConflictError(DatabaseError):
+    """Someone else changed the record first (optimistic locking)."""
+
+
+class NotAuthorisedError(DatabaseError):
+    pass
+
+
+class NotConfiguredError(DatabaseError):
+    pass
+
+
+# ---------------------------------------------------------------- configuration
+def _secret(name: str) -> str | None:
+    try:
+        v = st.secrets.get(name)  # may raise if no secrets file exists
+    except Exception:
+        v = None
+    return v or os.environ.get(name)
+
+
+def is_configured() -> bool:
+    return bool(_secret("SUPABASE_URL") and _secret("SUPABASE_ANON_KEY"))
+
+
+def _new_client():
+    from supabase import create_client
+    url, key = _secret("SUPABASE_URL"), _secret("SUPABASE_ANON_KEY")
+    if not (url and key):
+        raise NotConfiguredError("Supabase is not configured. Add SUPABASE_URL and SUPABASE_ANON_KEY to Streamlit secrets.")
+    if "service_role" in key.lower():
+        raise NotConfiguredError("Refusing to start with a service-role key. Use the public anon key only.")
+    return create_client(url, key)
+
+
+@st.cache_resource(show_spinner=False)
+def _public_client():
+    return _new_client()
+
+
+def _friendly(exc: Exception) -> DatabaseError:
+    msg = getattr(exc, "message", None) or str(exc)
+    code = getattr(exc, "code", None)
+    if "CONFLICT" in msg:
+        return ConflictError(msg.split("CONFLICT:", 1)[-1].strip())
+    if code == "42501" or "Not authorised" in msg or "row-level security" in msg or "permission denied" in msg.lower():
+        return NotAuthorisedError("You do not have permission to do that. Sign in as an administrator.")
+    if code == "23505":
+        return DatabaseError("That already exists (duplicate). A player can only be in one squad per session, and names must be unique.")
+    if code == "23503":
+        return DatabaseError("That record is still referenced by other data (for example squad players with recorded match statistics).")
+    if code in ("P0001", "23514", "23502", "22P02", "22007"):
+        return DatabaseError(msg)
+    if any(s in msg.lower() for s in ("connect", "timeout", "timed out", "name or service", "network", "resolve")):
+        return DatabaseError("Cannot reach the database right now. Check your connection and try again; nothing was saved.")
+    return DatabaseError(f"Database error: {msg}")
+
+
+# ---------------------------------------------------------------- reads (public, cached)
+def _fetch_table(client, table: str) -> list[dict]:
+    rows, start = [], 0
+    order = ORDER_BY.get(table, "id")
+    while True:
+        batch = client.table(table).select("*").order(order).range(start, start + PAGE - 1).execute().data or []
+        rows += batch
+        if len(batch) < PAGE:
+            return rows
+        start += PAGE
+
+
+@st.cache_data(ttl=READ_TTL_SECONDS, show_spinner=False)
+def load_snapshot() -> dict:
+    """All tables (the data set is small) + fetch timestamp. Cached briefly; cleared after every write."""
+    try:
+        client = _public_client()
+        snap = {t: _fetch_table(client, t) for t in TABLES + ["app_settings"]}
+    except NotConfiguredError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise _friendly(exc) from exc
+    snap["fetched_at"] = datetime.now(timezone.utc).isoformat()
+    return snap
+
+
+def clear_cache() -> None:
+    load_snapshot.clear()
+
+
+# ---------------------------------------------------------------- admin session
+SESSION_KEY = "_admin_auth"
+
+
+def admin_session() -> dict | None:
+    return st.session_state.get(SESSION_KEY)
+
+
+def is_admin_signed_in() -> bool:
+    return admin_session() is not None
+
+
+def sign_up(email: str, password: str) -> str:
+    """Create an account (no privileges). Returns a message to show. Admin rights only come from claim_admin_access()."""
+    client = _new_client()
+    try:
+        res = client.auth.sign_up({"email": email.strip(), "password": password})
+    except Exception as exc:  # noqa: BLE001
+        raise DatabaseError(getattr(exc, "message", None) or str(exc)) from exc
+    if res.session:
+        return "Account created. You can sign in now."
+    return "Account created. Check your email and click the confirmation link, then come back and sign in with your invite code."
+
+
+def sign_in(email: str, password: str, invite_code: str | None = None) -> None:
+    """Supabase Auth email+password; then verify (or claim) admin rights server-side."""
+    client = _new_client()
+    try:
+        res = client.auth.sign_in_with_password({"email": email.strip(), "password": password})
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc).lower()
+        if "invalid" in msg or "credentials" in msg:
+            raise DatabaseError("Incorrect email or password.") from exc
+        raise _friendly(exc) from exc
+    s = res.session
+    if not s:
+        raise DatabaseError("Sign-in failed.")
+    client.postgrest.auth(s.access_token)
+    try:
+        ok = client.rpc("is_admin").execute().data
+    except Exception as exc:  # noqa: BLE001
+        raise _friendly(exc) from exc
+    if ok is not True:
+        try:  # owner allow-list or a valid invite code turns this account into an admin
+            client.rpc("claim_admin_access", {"p_code": (invite_code or "").strip() or None}).execute()
+        except Exception as exc:  # noqa: BLE001
+            raise DatabaseError(getattr(exc, "message", None) or "This account is not an administrator.") from exc
+    st.session_state[SESSION_KEY] = {"access_token": s.access_token, "refresh_token": s.refresh_token,
+                                     "expires_at": s.expires_at, "email": email.strip()}
+
+
+def sign_out() -> None:
+    st.session_state.pop(SESSION_KEY, None)
+
+
+def _admin_client():
+    sess = admin_session()
+    if not sess:
+        raise NotAuthorisedError("Administrator sign-in required.")
+    client = _new_client()
+    if sess.get("expires_at") and sess["expires_at"] - 60 < datetime.now(timezone.utc).timestamp():
+        try:
+            res = client.auth.refresh_session(sess["refresh_token"])
+            s = res.session
+            sess.update(access_token=s.access_token, refresh_token=s.refresh_token, expires_at=s.expires_at)
+        except Exception as exc:  # noqa: BLE001
+            sign_out()
+            raise NotAuthorisedError("Your session expired. Please sign in again.") from exc
+    client.postgrest.auth(sess["access_token"])
+    return client
+
+
+def _run(fn):
+    try:
+        out = fn(_admin_client())
+    except DatabaseError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise _friendly(exc) from exc
+    clear_cache()
+    return out
+
+
+# ---------------------------------------------------------------- writes (admin only)
+def rpc(name: str, params: dict):
+    return _run(lambda c: c.rpc(name, params).execute().data)
+
+
+def insert(table: str, row: dict | list[dict]):
+    return _run(lambda c: c.table(table).insert(row).execute().data)
+
+
+def update(table: str, match: dict, values: dict):
+    def go(c):
+        q = c.table(table).update(values)
+        for k, v in match.items():
+            q = q.eq(k, v)
+        data = q.execute().data
+        if not data:
+            raise DatabaseError("Nothing was updated (record missing or you lack permission).")
+        return data
+    return _run(go)
+
+
+def delete(table: str, match: dict):
+    def go(c):
+        q = c.table(table).delete()
+        for k, v in match.items():
+            q = q.eq(k, v)
+        return q.execute().data
+    return _run(go)
+
+
+def upsert(table: str, row: dict, on_conflict: str):
+    return _run(lambda c: c.table(table).upsert(row, on_conflict=on_conflict).execute().data)
+
+
+def fetch_audit_logs(limit: int = 200) -> list[dict]:
+    try:
+        return _admin_client().table("audit_logs").select("*").order("timestamp", desc=True).limit(limit).execute().data or []
+    except DatabaseError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise _friendly(exc) from exc
+
+
+def fetch_admins() -> list[dict]:
+    try:
+        return _admin_client().table("admins").select("*").order("created_at").execute().data or []
+    except DatabaseError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise _friendly(exc) from exc
+
+
+def fetch_all_for_export(table: str) -> list[dict]:
+    try:
+        return _fetch_table(_public_client(), table)
+    except Exception as exc:  # noqa: BLE001
+        raise _friendly(exc) from exc

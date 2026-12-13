@@ -1,0 +1,214 @@
+"""Render every page with Streamlit's AppTest against the throw-away Postgres (real migrations + RPCs). Catches runtime errors."""
+import json
+
+import pytest
+
+pytest.importorskip("pgserver")
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+from scripts import devdb  # noqa: E402
+
+SCRIPT = str(__import__("pathlib").Path(__file__).resolve().parents[1] / "scripts" / "dev_preview.py")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _db():
+    devdb.start()
+    yield
+
+
+def run(page="home", **state):
+    at = AppTest.from_file(SCRIPT, default_timeout=60)
+    at.query_params["p"] = page
+    for k, v in state.items():
+        at.session_state[k] = v
+    return at.run()
+
+
+@pytest.mark.parametrize("page", ["home", "matches", "sessions", "players", "leaders", "auction", "admin"])
+def test_public_pages_render_without_exceptions(page):
+    at = run(page)
+    assert not at.exception, [e.value for e in at.exception]
+
+
+def test_home_shows_real_totals_not_fabricated():
+    at = run("home")
+    html = " ".join(m.value for m in at.markdown)
+    assert "Every Game. Every Goal. Every Legacy." in html
+    assert ">5<" in html.replace(" ", "")  # five completed [TEST] matches
+
+
+def test_admin_requires_login_and_public_cannot_write():
+    from services import database as db
+    at = run("admin")
+    assert any("Sign in" in b.label for b in at.button) or at.get("form_submit_button")
+    with pytest.raises(db.NotAuthorisedError):
+        db.rpc("replace_fixtures", {"p_session": "00000000-0000-4000-8000-000000000001", "p_matches": []})
+
+
+def test_admin_login_and_pages():
+    at = run("admin")
+    at.text_input[0].set_value(devdb.DEV_EMAIL)
+    at.text_input[1].set_value(devdb.DEV_PASSWORD)
+    at.get("form_submit_button")[0].click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("Signed in as" in m.value for m in at.markdown)
+    # other pages in admin mode (entry editor, squad tools) must also render
+    for page, extra in (("matches", {"mc_selected": None}), ("auction", {})):
+        at.query_params["p"] = page
+        at.run()
+        assert not at.exception, (page, [e.value for e in at.exception])
+
+
+def _login(at):
+    at.text_input[0].set_value(devdb.DEV_EMAIL)
+    at.text_input[1].set_value(devdb.DEV_PASSWORD)
+    at.get("form_submit_button")[0].click()
+    return at.run()
+
+
+def _scheduled_match():
+    cur = devdb.start().cursor()
+    cur.execute("select m.id, m.home_team_id, m.away_team_id from matches m join sessions s on s.id=m.session_id "
+                "where s.name='[TEST] Matchday 0' and m.match_number=6")
+    return cur.fetchone()
+
+
+def _players(team_id):
+    cur = devdb.start().cursor()
+    cur.execute("select player_id from squads where team_id=%s order by auction_price", (team_id,))
+    return [r[0] for r in cur.fetchall()]
+
+
+def _open_entry(at, mid):
+    at.query_params["p"] = "matches"
+    at.session_state["mc_selected"] = mid
+    return at.run()
+
+
+def test_entry_validation_blocks_bad_data_then_saves_atomically():
+    mid, home, away = _scheduled_match()
+    hp = _players(home)
+    at = _login(run("admin"))
+    at = _open_entry(at, mid)
+    assert not at.exception
+    k = lambda *p: "me_" + mid + "_" + "_".join(str(x) for x in p)  # noqa: E731
+    # goals more than the team score -> blocked, nothing saved
+    at.session_state[k("hs")], at.session_state[k("as")] = 1, 0
+    at.session_state[k(hp[0], "app")] = True
+    at.session_state[k(hp[0], "g")] = 2
+    at.run()
+    at.button(key=k("save")).click().run()
+    assert any("exceed" in e.value for e in at.error), [e.value for e in at.error]
+    cur = devdb.start().cursor()
+    cur.execute("select status, home_score from matches where id=%s", (mid,))
+    assert cur.fetchone() == ("scheduled", None)
+    # stats without appearance -> blocked, never auto-fabricated
+    at.session_state[k(hp[0], "app")] = False
+    at.session_state[k(hp[0], "g")] = 1
+    at.run()
+    at.button(key=k("save")).click().run()
+    assert any("isn't marked as played" in e.value for e in at.error)
+    # valid save
+    at.session_state[k(hp[0], "app")] = True
+    at.session_state[k(hp[0], "g")] = 1
+    at.session_state[k(hp[1], "app")] = True
+    at.session_state[k(hp[1], "a")] = 1
+    at.run()
+    at.button(key=k("save")).click().run()
+    assert not at.exception and not at.error, [e.value for e in at.error]
+    cur.execute("select status, home_score, away_score, version from matches where id=%s", (mid,))
+    status, h, a, ver = cur.fetchone()
+    assert (status, h, a) == ("full_time", 1, 0)
+    cur.execute("select count(*), sum(goals), sum(assists) from player_match_stats where match_id=%s", (mid,))
+    assert cur.fetchone() == (2, 1, 1)
+    # saving the same state again (edit) does not duplicate stats
+    at = _open_entry(at, mid)
+    at.button(key=k("save")).click().run()
+    cur.execute("select count(*) from player_match_stats where match_id=%s", (mid,))
+    assert cur.fetchone()[0] == 2
+
+
+def test_concurrent_edit_is_detected_not_overwritten():
+    mid, home, away = _scheduled_match()
+    at = _login(run("admin"))
+    at = _open_entry(at, mid)               # admin A loads the editor
+    k = lambda *p: "me_" + mid + "_" + "_".join(str(x) for x in p)  # noqa: E731
+    # admin B changes the match behind A's back
+    devdb.as_admin(devdb.start(), "update matches set home_score = 5, away_score = 5 where id=%s", (mid,), fetch=False)
+    at.session_state[k("hs")] = 3
+    at.run()
+    at.button(key=k("save")).click().run()
+    assert any("Conflict" in e.value for e in at.error), [e.value for e in at.error]
+    cur = devdb.start().cursor()
+    cur.execute("select home_score, away_score from matches where id=%s", (mid,))
+    assert cur.fetchone() == (5, 5)         # B's change survived
+
+
+def test_final_champion_completion_and_read_only():
+    import json
+    conn = devdb.start()
+    cur = conn.cursor()
+    cur.execute("select id from sessions where name='[TEST] Matchday 0'")
+    sid = cur.fetchone()[0]
+    at = _login(run("admin"))
+    at.query_params["p"] = "matches"
+    at.session_state["mc_session"] = sid
+    at.run()
+    assert not at.exception
+    # league finished -> finalists qualify automatically; admin populates the final
+    at.button(key="set_final").click().run()
+    assert not at.exception and not at.error
+    cur.execute("select t1.team_name, t2.team_name from matches m join teams t1 on t1.id=m.home_team_id join teams t2 on t2.id=m.away_team_id "
+                "where m.session_id=%s and m.match_stage='final'", (sid,))
+    assert cur.fetchone() == ("Test Alpha", "Test Bravo")          # rank 1 vs rank 2 from the table (7 and 5 pts)
+    # the final: 1-1 then penalties 4-3 -> penalty goals are not goals
+    cur.execute("select id, version from matches where session_id=%s and match_stage='final'", (sid,))
+    fid, ver = cur.fetchone()
+    devdb.as_admin(conn, "select save_match_result(%s,%s,'full_time',1,1,4,3,'[]')", (fid, ver))
+    at.run()  # same logged-in app instance picks up the DB change
+    assert not at.exception
+    assert any("Champions" in m.value and "Test Alpha" in m.value for m in at.markdown)
+    at.button(key="complete_sess").click().run()
+    assert not at.exception and not at.error
+    cur.execute("select s.status, t.team_name from sessions s join session_results r on r.session_id=s.id join teams t on t.id=r.champion_team_id where s.id=%s", (sid,))
+    assert cur.fetchone() == ("completed", "Test Alpha")
+    # completed -> read-only at the database level
+    cur.execute("select id, version from matches where session_id=%s and match_number=1", (sid,))
+    m1, v1 = cur.fetchone()
+    import psycopg2
+    with pytest.raises(psycopg2.Error, match="read-only"):
+        devdb.as_admin(conn, "select save_match_result(%s,%s,'full_time',9,9,null,null,'[]')", (m1, v1))
+    # history pages render with the completed tournament
+    for page in ("sessions", "home", "leaders", "players"):
+        at = run(page)
+        assert not at.exception, (page, [e.value for e in at.exception])
+    home = " ".join(m.value for m in at.markdown)
+    # tournament total on Home reflects the completed session
+    at = run("home")
+    assert any("Latest champions" in m.value for m in at.markdown)
+    assert any("Test Alpha" in m.value and "1–1 (4–3 pens)" in m.value for m in at.markdown)
+
+
+def test_admin_can_create_session_and_generate_default_fixtures():
+    conn = devdb.start()
+    sid = devdb.as_admin(conn, "select create_session_with_teams(%s::jsonb, %s::jsonb)", (
+        json.dumps({"name": "[TEST] Fresh", "session_date": "2026-03-01", "start_time": "17:00"}),
+        json.dumps([{"team_name": "Team Dimpy"}, {"team_name": "Team Rongeet"}, {"team_name": "Team Soham"}])))[0][0]
+    at = _login(run("admin"))
+    at.session_state["ad_session"] = sid
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("210 min" in m.value for m in at.markdown)           # default time budget shown: 140+35+30+5
+    assert any("Fits the booking" in m.value for m in at.markdown)
+    at.button(key=f"gen_{sid}").click().run()
+    assert not at.exception and not at.error
+    cur = conn.cursor()
+    cur.execute("select m.match_number, m.match_stage, h.team_name, a.team_name, to_char(m.scheduled_start at time zone 'Asia/Kolkata','HH24:MI') "
+                "from matches m left join teams h on h.id=m.home_team_id left join teams a on a.id=m.away_team_id where m.session_id=%s order by 1", (sid,))
+    rows = cur.fetchall()
+    assert [(r[2], r[3], r[4]) for r in rows[:6]] == [("Team Dimpy", "Team Rongeet", "17:00"), ("Team Rongeet", "Team Soham", "17:30"),
+                                                       ("Team Soham", "Team Dimpy", "18:00"), ("Team Rongeet", "Team Dimpy", "18:30"),
+                                                       ("Team Soham", "Team Rongeet", "19:00"), ("Team Dimpy", "Team Soham", "19:30")]
+    assert rows[6][1] == "final" and rows[6][4] == "20:00" and rows[6][2] is None
