@@ -1,0 +1,8 @@
+.venv
+.git
+.pgdata
+__pycache__
+.pytest_cache
+.streamlit/secrets.toml
+tests
+backups

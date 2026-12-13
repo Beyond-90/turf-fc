@@ -1,3 +1,13 @@
+---
+title: TURF FC
+emoji: ⚽
+colorFrom: green
+colorTo: gray
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # TURF FC ⚽ — football tournament & player records
 
 Mobile-first Streamlit app for our turf sessions: sessions, auction squads, fixtures, live scores, player stats, leaderboards and permanent history.
@@ -26,6 +36,12 @@ pip install -r requirements.txt
 cp .streamlit/secrets.toml.example .streamlit/secrets.toml   # fill in URL + anon key (file is git-ignored)
 streamlit run app.py
 ```
+
+## 3b. Deploy on Hugging Face Spaces (free, no card, no badge)
+1. huggingface.co → sign up → **New Space** → SDK **Docker** (blank) → Public.
+2. Space **Settings → Variables and secrets → New secret**: `SUPABASE_URL` and `SUPABASE_ANON_KEY`.
+3. Push the code: `git remote add hf https://huggingface.co/spaces/<you>/turf-fc && git push hf main` (use a *write* access token as the password).
+4. Your link is `https://<you>-turf-fc.hf.space`. It sleeps after ~2 days idle and wakes by itself when opened (≈1 min).
 
 ## 3. Deploy (GitHub → Streamlit Community Cloud)
 1. Push this folder to a GitHub repo (`.gitignore` already excludes secrets).
