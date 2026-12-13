@@ -333,3 +333,15 @@ def test_squad_goalkeeper_is_prefilled_in_every_match_and_time_picker_is_12h():
     at.selectbox(key="cs_start_p").select("PM")
     at.run()
     assert not at.exception
+
+
+def test_admin_can_preapprove_a_permanent_admin_email():
+    at = _login(run("admin"))
+    inp = [t for t in at.text_input if t.label == "Email address"][0]
+    inp.set_value("Friend@Example.test")
+    [b for b in at.get("form_submit_button") if "permanent" in str(b.proto.label)][0].click()
+    at.run()
+    assert not at.exception and not at.error
+    cur = devdb.start().cursor()
+    cur.execute("select email from admin_allowlist where email='friend@example.test'")
+    assert cur.fetchone()

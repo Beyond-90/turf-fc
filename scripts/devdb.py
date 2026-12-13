@@ -209,3 +209,10 @@ def patch_database_module() -> None:
         cur.execute("select coalesce(json_agg(x), '[]'::json) from (select * from admins order by created_at) x")
         return cur.fetchone()[0]
     db.fetch_admins = admins
+
+    def allowlist():
+        need_admin()
+        cur = conn.cursor()
+        cur.execute("select coalesce(json_agg(x), '[]'::json) from (select * from admin_allowlist order by email) x")
+        return cur.fetchone()[0]
+    db.fetch_allowlist = allowlist

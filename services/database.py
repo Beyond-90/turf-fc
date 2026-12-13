@@ -318,6 +318,16 @@ def fetch_admins() -> list[dict]:
         raise _friendly(exc) from exc
 
 
+def fetch_allowlist() -> list[dict]:
+    """Emails that become admin automatically (no invite code) once they sign up and confirm their email."""
+    try:
+        return _admin_client().table("admin_allowlist").select("*").order("email").execute().data or []
+    except DatabaseError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise _friendly(exc) from exc
+
+
 def fetch_all_for_export(table: str) -> list[dict]:
     try:
         return _fetch_table(_public_client(), table)

@@ -89,7 +89,30 @@ def _team_admins(snap: dict) -> None:
         if (a.get("email") or "").lower() != me and c2.button("Remove", key=f"rm_{a['user_id']}", use_container_width=True):
             if run_write(lambda: db.delete("admins", {"user_id": a["user_id"]}), "Admin removed"):
                 st.rerun()
-    st.markdown("**Invite a new admin**")
+    st.markdown("**Add a permanent admin by email**")
+    st.caption("No link or code needed and it never expires: this person becomes an admin as soon as they create an account with this exact email, "
+               "confirm it, and sign in. Remove the email below to stop that.")
+    try:
+        allowed = [a["email"] for a in db.fetch_allowlist()]
+    except db.DatabaseError:
+        allowed = []
+    with st.form("allow_add", clear_on_submit=True):
+        new_email = st.text_input("Email address", placeholder="friend@gmail.com")
+        if st.form_submit_button("Add as permanent admin", use_container_width=True):
+            em = new_email.strip().lower()
+            if "@" not in em or "." not in em.split("@")[-1]:
+                st.error("Enter a valid email address.")
+            elif em in allowed:
+                st.info("That email is already on the list.")
+            elif run_write(lambda: db.insert("admin_allowlist", {"email": em}), f"{em} will be an admin when they sign in"):
+                st.rerun()
+    for em in allowed:
+        c1, c2 = st.columns([3, 1])
+        c1.markdown(f'<div class="entry-name">{esc(em)} <span class="muted">· pre-approved</span></div>', unsafe_allow_html=True)
+        if c2.button("Remove", key=f"al_{em}", use_container_width=True):
+            if run_write(lambda: db.delete("admin_allowlist", {"email": em}), "Removed from the pre-approved list"):
+                st.rerun()
+    st.markdown("**Or invite with a one-time link**")
     st.caption("Creates a single-use link, valid for the chosen days. Send it to the person; they create an account from it, confirm their email, then sign in.")
     days = st.number_input("Valid for (days)", 1, 30, 7, key="inv_days")
     note = st.text_input("Note (who is it for?)", key="inv_note")
