@@ -20,7 +20,8 @@ Everyone with the URL can *view*. Only signed-in administrators can *change* any
 
 ## 1. Supabase setup (one-off, ~5 min)
 1. Create a free project at supabase.com.
-2. **SQL Editor** → paste the whole of `database/setup_everything.sql` → Run. It contains all migrations, the owner allow-list and the seed (players + draft session with the three squads). It is idempotent: safe to run again at any time.
+2. **SQL Editor** → paste the whole of `database/setup_everything.sql` → Run. It contains all migrations, the owner allow-list and sample data (players + a draft session) that is loaded **only if the database has no sessions yet**. It is safe to run again.
+   **Already have data?** Run `database/upgrade_existing_database.sql` instead: the same migrations and owner allow-list, never any sample data. Use it whenever you pull updates.
 3. **Authentication → Providers → Email**: keep *Confirm email* **ON** (important: the owner allow-list trusts confirmed emails) and sign-ups **ON** (new admins join through invite links; an account alone has zero privileges because of Row Level Security).
 4. The owner (`soham.dutta1234@gmail.com`, see `database/bootstrap_owner.sql`) opens the app → Admin → *Create account* → confirms the email → *Sign in*. The first sign-in makes them an administrator automatically.
 5. **Project Settings → API**: only the *Project URL* and the **anon public** key go into the app. Never use the `service_role` key — the app refuses to start with it.
@@ -42,7 +43,7 @@ npm install
 npm run dev              # http://localhost:5173  (open it on your phone via the "Network" URL Vite prints, same Wi-Fi)
 ```
 Other commands: `npm test` (38 tests) · `npm run build` (type-check + production build in `web/dist`) · `npm run preview` (serve the build at :4173).
-Before the first run, make sure the database is up to date: Supabase → SQL Editor → run `database/setup_everything.sql` (includes migration 0008, which turns on live updates between devices).
+Before the first run, make sure the database is up to date: Supabase → SQL Editor → run `database/upgrade_existing_database.sql` (a brand-new project uses `setup_everything.sql`). It includes migration 0007 (decimal minutes, create-tournament function) and 0008 (live updates between devices).
 
 ### Legacy Streamlit app
 ```bash
@@ -108,7 +109,7 @@ These cannot be proven locally; please tick them off after deploying:
 - [ ] With the anon key only (e.g. `curl` PostgREST `POST /rest/v1/players`) writes are rejected (RLS is tested on local Postgres roles, not over HTTP).
 - [ ] A score saved on one phone appears on another within a second or two (needs migration 0008; otherwise within 60 s or after ⟳ Refresh).
 - [ ] Data survives closing the browser / restarting the app.
-- [ ] Run `database/setup_everything.sql` again after pulling updates (adds migration 0006: goalkeeper per match).
+- [ ] Run `database/upgrade_existing_database.sql` after pulling updates (adds migrations 0006–0008). Never run sample data on a live database — `setup_everything.sql` skips it automatically when sessions exist.
 - [ ] Layout check on a real iPhone Safari / Android Chrome (verified in headless Chromium at 360, 390 and 1280 px: no horizontal overflow).
 - [ ] Web fonts load (Barlow Condensed/Inter from Google Fonts; falls back to system fonts if blocked).
 

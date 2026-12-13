@@ -885,7 +885,10 @@ end $$;
 -- with this (email-confirmed) address. Add more owners the same way, lower-case.
 insert into admin_allowlist (email) values ('soham.dutta1234@gmail.com') on conflict do nothing;
 
--- ===== seed.sql =====
+-- ===== seed.sql (only runs when the database has no sessions yet) =====
+do $seed$ begin
+  if not exists (select 1 from sessions) then
+    execute $seed_sql$
 -- TURF FC — initial seed (idempotent: safe to run many times). Run AFTER the migrations.
 -- Creates the player registry and ONE draft session with the three auction squads. No scores, no fixtures, no history.
 -- Team captains are recorded by name only (captain_is_playing = false). Edit in Admin → Sessions / Auction & Squads.
@@ -920,6 +923,10 @@ join teams t on t.session_id = '00000000-0000-4000-8000-000000000001' and t.team
 join players p on lower(trim(p.name)) = lower(trim(v.player))
 where not exists (select 1 from squads q where q.session_id = '00000000-0000-4000-8000-000000000001' and q.player_id = p.id);
 -- (NOT EXISTS rather than ON CONFLICT: BEFORE-INSERT validation triggers fire even when a conflict would skip the row.)
+
+    $seed_sql$;
+  end if;
+end $seed$;
 
 -- ===== december_tournament.sql =====
 -- ======================================================================================
