@@ -45,7 +45,7 @@ export default function Home() {
 
       {s && (matches.length ? <>
         <Section title="Current matchday" sub={s.name} />
-        {shown.map((m) => <MatchCard key={m.id} m={m} teams={teams} sessionTeamIds={teamsList.map((t) => t.id)} half={Number(s.half_duration)} />)}
+        {shown.map((m) => <MatchCard key={m.id} m={m} teams={teams} sessionTeamIds={teamsList.map((t) => t.id)} />)}
         {matches.some((m) => m.match_stage === "league") && <><Section title="Standings" /><Standings rows={computeStandings(teamsList, matches)} teams={teams} /></>}
       </> : <Empty title="No fixtures yet" text="An administrator can generate fixtures from Admin → Sessions." />)}
 

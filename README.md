@@ -75,7 +75,7 @@ streamlit run app.py
 ## 4. Using it
 * **Admin & Settings** (bottom nav → More): sign in, create/duplicate sessions, edit teams, generate fixtures (the default 3-team double round-robin + final fits exactly 210 min: 140 play + 35 half-time + 30 changeovers + 5 buffer).
 * **Auction & Squads**: allocate players, prices, budget checks (admin tools at the bottom).
-* **Matches → Match details**: kick-off / half-time clock buttons and *Enter score & player stats* (tabs: Played, Goals, Assists, Yellow, Red, Clean sheet; big +/− buttons). Saves are atomic and use optimistic locking — if someone else edited the match you get a conflict message, nothing is overwritten.
+* **Matches → Match details**: *Enter score & player stats* (set the score and status, pick each side's goalkeeper, then tabs for Goals, Assists, Yellow, Red; big +/− buttons). Everyone in both squads counts as having played, and there is no match clock. A goalkeeper gets a clean sheet automatically when their team concedes 0. Saves are atomic and use optimistic locking — if someone else edited the match you get a conflict message, nothing is overwritten.
 * When all six league games are in, **Set final** appears (tie-break UI if teams are inseparable). Penalties never count as goals. **Complete session** crowns the champion; completed sessions are read-only until explicitly reopened (Sessions → open → *Reopen for corrections*).
 * Cards are per-match only: no carry-over, no automatic suspensions.
 * Rules: Pts → GD → GF → head-to-head → admin tie-break; never alphabetical.

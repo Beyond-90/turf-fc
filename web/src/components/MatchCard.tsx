@@ -1,36 +1,14 @@
-import { useEffect, useState } from "react";
 import type { Match, Team } from "../domain/types";
-import { fmtTime, parseTs } from "../domain/time";
+import { fmtTime } from "../domain/time";
 import { isPlayed, STATUS_LABELS } from "../domain/tournament";
 import { Crest } from "./Crest";
 import { Pill } from "./ui";
 
-/** Elapsed time from PERSISTED timestamps, so the clock is identical on every device. */
-export function matchClock(m: Match, halfMinutes: number, now = Date.now()): string | null {
-  if (m.status === "half_time") return "HT";
-  if (m.status !== "live") return null;
-  const start = parseTs(m.actual_start), second = parseTs(m.second_half_start);
-  let secs: number;
-  if (second) secs = halfMinutes * 60 + (now - second.getTime()) / 1000;
-  else if (start) secs = (now - start.getTime()) / 1000;
-  else return null;
-  secs = Math.max(secs, 0);
-  return `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
-}
-
-export function useNow(active: boolean, every = 1000) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => { if (!active) return; const h = setInterval(() => setNow(Date.now()), every); return () => clearInterval(h); }, [active, every]);
-  return now;
-}
-
 const PILL: Record<string, string> = { live: "live", half_time: "ht", full_time: "ft", scheduled: "", cancelled: "" };
 
-export function MatchCard({ m, teams, sessionTeamIds, half }: { m: Match; teams: Map<string, Team>; sessionTeamIds: string[]; half: number }) {
+export function MatchCard({ m, teams, sessionTeamIds }: { m: Match; teams: Map<string, Team>; sessionTeamIds: string[] }) {
   const home = m.home_team_id ? teams.get(m.home_team_id) : null, away = m.away_team_id ? teams.get(m.away_team_id) : null;
-  const now = useNow(m.status === "live");
-  const clock = matchClock(m, half, now);
-  const label = STATUS_LABELS[m.status] + (clock && m.status === "live" ? ` · ${clock}` : "");
+  const label = STATUS_LABELS[m.status];
   const has = m.home_score != null, done = isPlayed(m);
   const hs = m.home_score ?? 0, as = m.away_score ?? 0;
   const resting = m.match_stage === "league" && sessionTeamIds.length === 3

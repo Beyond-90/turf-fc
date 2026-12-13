@@ -11,7 +11,7 @@ import { timeBudget } from "../domain/fixtures";
 import { championAndRunnerUp, computeStandings, finalState, leagueProgress, qualification } from "../domain/tournament";
 import type { Match, Session } from "../domain/types";
 import { parseTs } from "../domain/time";
-import { queryClient, rpc, update } from "../lib/api";
+import { rpc, update } from "../lib/api";
 import { MatchEntry } from "./MatchEntry";
 import { Data, SessionPicker, featuredSession } from "./shared";
 
@@ -51,24 +51,18 @@ function FinalPanel({ ds, s, matches }: { ds: Dataset; s: Session; matches: Matc
 }
 
 function MatchDetail({ ds, s, m }: { ds: Dataset; s: Session; m: Match }) {
-  const { isAdmin } = useAuth(), write = useWrite();
+  const { isAdmin } = useAuth();
   const [rev, setRev] = useState(0);
   const teamsList = ds.sessionTeams(s.id), teams = new Map(teamsList.map((t) => [t.id, t]));
   const stats = new Map(ds.stats.filter((x) => x.match_id === m.id).map((x) => [x.player_id, x]));
-  const clock = (status: string) => write(async () => { await rpc("set_match_status", { p_match_id: m.id, p_expected_version: m.version, p_status: status }); await queryClient.refetchQueries({ queryKey: ["snapshot"] }); setRev((r) => r + 1); }, "Clock updated");
   const editable = isAdmin && s.status !== "completed" && !!m.home_team_id && !!m.away_team_id;
   const ev = (key: "goals" | "assists" | "yellow_cards" | "red_cards" | "clean_sheet") => [...stats.entries()].filter(([, x]) => x[key]).map(([pid, x]) => ({ pid, x, t: teams.get(x.team_id)! }));
   const hg = [...stats.values()].filter((x) => x.team_id === m.home_team_id).reduce((a, x) => a + x.goals, 0);
   const ag = [...stats.values()].filter((x) => x.team_id === m.away_team_id).reduce((a, x) => a + x.goals, 0);
   return <div className="stack">
     <Link to={`/matches?s=${s.id}`}>← All matches</Link>
-    <MatchCard m={m} teams={teams} sessionTeamIds={teamsList.map((t) => t.id)} half={Number(s.half_duration)} />
+    <MatchCard m={m} teams={teams} sessionTeamIds={teamsList.map((t) => t.id)} />
     {editable && <>
-      <h5>Match clock</h5><div className="muted-s">Timestamps are stored in the database, so the clock is correct on every device.</div>
-      <div className="three">
-        <button className="btn" disabled={m.status !== "scheduled"} onClick={() => clock("live")}>▶ Kick off</button>
-        <button className="btn" disabled={m.status !== "live"} onClick={() => clock("half_time")}>⏸ Half-time</button>
-        <button className="btn" disabled={m.status !== "half_time"} onClick={() => clock("live")}>▶ 2nd half</button></div>
       <Panel title="⚽ Enter score & player stats" open={["live", "half_time", "scheduled"].includes(m.status)}><MatchEntry key={`${m.id}-${rev}`} m={m} ds={ds} onSaved={() => setRev((r) => r + 1)} /></Panel></>}
     <Section title="Lineups" />
     <div className="two">{[m.home_team_id, m.away_team_id].map((tid, i) => {
@@ -111,7 +105,7 @@ export default function Matches() {
       <SessionPicker ds={ds} value={sid} onChange={(v) => setSp({ s: v })} />
       {!matches.length ? <Empty title="No fixtures yet" text="Generate fixtures in Admin → Sessions." /> : <>
         {tb && !tb.fits && <Banner kind="warn">⏱ This format needs {tb.total} min but the booking is {tb.booking} min.</Banner>}
-        {matches.map((m) => <div key={m.id}><MatchCard m={m} teams={teams} sessionTeamIds={teamsList.map((t) => t.id)} half={Number(s.half_duration)} />
+        {matches.map((m) => <div key={m.id}><MatchCard m={m} teams={teams} sessionTeamIds={teamsList.map((t) => t.id)} />
           <button className="btn" style={{ marginTop: ".3rem" }} onClick={() => nav(`/matches/${m.id}`)}>Match details</button></div>)}
         <Section title="Standings" sub={`${prog.played}/${prog.total} league matches`} />
         <Standings rows={rows} teams={teams} />

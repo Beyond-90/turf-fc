@@ -39,30 +39,31 @@ beforeEach(() => rpcMock.mockClear());
 afterEach(cleanup);
 
 describe("match entry", () => {
-  it("pre-selects the squad's regular keeper and marks them as played", () => {
+  it("pre-selects the squad's regular keeper and has no per-player 'played' step or match clock", () => {
     ui();
     const selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
     const aGk = selects.find((s) => [...s.options].some((o) => o.text === "Aishik"))!;
     expect(aGk.value).toBe("p1");
     const bGk = selects.find((s) => [...s.options].some((o) => o.text === "Dimpy"))!;
     expect(bGk.value).toBe("");                                   // no regular keeper set for Team B
-    expect((screen.getByLabelText(/Aishik/) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByLabelText(/Rongeet/) as HTMLInputElement).checked).toBe(false);
+    expect(screen.queryByText("✅ All played")).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Played" })).toBeNull();
+    const status = screen.getByLabelText("Match status") as HTMLSelectElement;
+    expect([...status.options].map((o) => o.value)).toEqual(["scheduled", "live", "full_time", "cancelled"]);   // no half-time
+    expect(status.value).toBe("full_time");
   });
 
-  it("saves one atomic RPC with scores, stats, keeper flag and an automatic clean sheet", async () => {
+  it("saves one atomic RPC with scores, stats for the whole squad, keeper flag and an automatic clean sheet", async () => {
     const u = userEvent.setup();
     ui();
-    await u.click(screen.getByText("✅ All played"));
     await u.click(screen.getByRole("button", { name: "Increase Team A score" }));          // 1-0
-    await u.click(screen.getByRole("tab", { name: "Goals" }));
     await u.click(screen.getByRole("button", { name: "Increase Rongeet Goals" }));
     await u.click(screen.getByRole("button", { name: "Save result" }));
     await waitFor(() => expect(rpcMock).toHaveBeenCalledTimes(1));
     const [name, args] = rpcMock.mock.calls[0] as [string, any];
     expect(name).toBe("save_match_result");
     expect(args).toMatchObject({ p_match_id: "m1", p_expected_version: 3, p_status: "full_time", p_home_score: 1, p_away_score: 0, p_home_pens: null, p_away_pens: null });
-    expect(args.p_stats).toHaveLength(4);
+    expect(args.p_stats).toHaveLength(4);                                                   // everyone in both squads
     const aish = args.p_stats.find((s: any) => s.player_id === "p1");
     expect(aish).toMatchObject({ is_goalkeeper: true, clean_sheet: true, team_id: "tA" });   // A conceded 0
     expect(args.p_stats.find((s: any) => s.player_id === "p0").goals).toBe(1);
@@ -72,22 +73,19 @@ describe("match entry", () => {
   it("blocks bad data before calling the server", async () => {
     const u = userEvent.setup();
     ui();
-    await u.click(screen.getByText("✅ All played"));
-    await u.click(screen.getByRole("tab", { name: "Goals" }));
     await u.click(screen.getByRole("button", { name: "Increase Rongeet Goals" }));           // goal with a 0-0 scoreline
     await u.click(screen.getByRole("button", { name: "Save result" }));
     expect(await screen.findByText(/exceed the home score/)).toBeTruthy();
     expect(rpcMock).not.toHaveBeenCalled();
   });
 
-  it("rejects stats for a player who is not marked as played", async () => {
+  it("cancelling a match sends no score and no stats", async () => {
     const u = userEvent.setup();
     ui();
-    await u.click(screen.getByRole("tab", { name: "Yellow" }));
-    await u.click(screen.getByRole("button", { name: "Increase Deepak Yellow" }));
+    await u.selectOptions(screen.getByLabelText("Match status"), "cancelled");
     await u.click(screen.getByRole("button", { name: "Save result" }));
-    expect(await screen.findByText(/Deepak has statistics but isn't marked as played/)).toBeTruthy();
-    expect(rpcMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(rpcMock).toHaveBeenCalledTimes(1));
+    expect((rpcMock.mock.calls[0] as [string, any])[1]).toMatchObject({ p_status: "cancelled", p_home_score: null, p_away_score: null, p_stats: [] });
   });
 });
 

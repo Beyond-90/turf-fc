@@ -57,7 +57,7 @@ function Detail({ ds, sid }: { ds: Dataset; sid: string }) {
       return <div className="squad" key={t.id}><div className="hd"><Crest team={t} size={36} /><div className="tt">{t.team_name}</div></div>
         <div className="muted" style={{ fontSize: ".8rem", marginBottom: ".4rem" }}>Captain: {t.captain_name || "—"} · spent {q.reduce((a, x) => a + x.auction_price, 0)} / {s.auction_budget}</div>
         <div className="pgrid">{q.length ? q.map((x) => <div className="jersey" key={x.id}><Jersey team={t} size={28} /><span className="jn">{ds.name(x.player_id)}</span><span className="pr">{x.auction_price}</span></div>) : <span className="muted">No players</span>}</div></div>; })}
-    {tab === "Fixtures" && (matches.length ? matches.map((m) => <div key={m.id}><MatchCard m={m} teams={teams} sessionTeamIds={sm.teams.map((t) => t.id)} half={Number(s.half_duration)} />
+    {tab === "Fixtures" && (matches.length ? matches.map((m) => <div key={m.id}><MatchCard m={m} teams={teams} sessionTeamIds={sm.teams.map((t) => t.id)} />
       <button className="btn sm" onClick={() => nav(`/matches/${m.id}`)}>Open in Match Centre</button></div>) : <div className="muted-s">No fixtures were generated for this session.</div>)}
     {tab === "Table & final" && <>{matches.length > 0 && <Standings rows={table} teams={teams} />}
       {sm.champion_id && <div className="champ"><span className="ico"><Icon kind="trophy" size={40} /></span><div className="big">{teams.get(sm.champion_id)!.team_name}</div>
