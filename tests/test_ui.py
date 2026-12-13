@@ -212,3 +212,48 @@ def test_admin_can_create_session_and_generate_default_fixtures():
                                                        ("Team Soham", "Team Dimpy", "18:00"), ("Team Rongeet", "Team Dimpy", "18:30"),
                                                        ("Team Soham", "Team Rongeet", "19:00"), ("Team Dimpy", "Team Soham", "19:30")]
     assert rows[6][1] == "final" and rows[6][4] == "20:00" and rows[6][2] is None
+
+
+def test_mark_all_played_and_goalkeeper_gets_auto_clean_sheet():
+    conn = devdb.start()
+    cur = conn.cursor()
+    sid = devdb.as_admin(conn, "select create_session_with_teams(%s::jsonb, %s::jsonb)", (
+        json.dumps({"name": "[TEST] GK", "session_date": "2026-04-01"}),
+        json.dumps([{"team_name": "GK A"}, {"team_name": "GK B"}, {"team_name": "GK C"}])))[0][0]
+    cur.execute("select id from teams where session_id=%s order by sort_order", (sid,))
+    ta, tb, _tc = [r[0] for r in cur.fetchall()]
+    cur.execute("select id from players order by name limit 6")
+    pl = [r[0] for r in cur.fetchall()]
+    for i, p in enumerate(pl):
+        devdb.as_admin(conn, "insert into squads (session_id, team_id, player_id, auction_price) values (%s,%s,%s,0)", (sid, ta if i < 3 else tb, p), fetch=False)
+    from datetime import date, time
+    from services.fixtures import Timing, fixtures_to_payload, generate_fixtures
+    from services.timeutil import combine_ist
+    fx = generate_fixtures([str(ta), str(tb), str(_tc)], Timing(start=combine_ist(date(2026, 4, 1), time(17, 0))))
+    devdb.as_admin(conn, "select replace_fixtures(%s,%s::jsonb)", (sid, json.dumps(fixtures_to_payload(fx))))
+    cur.execute("select id from matches where session_id=%s and match_number=1", (sid,))
+    mid = cur.fetchone()[0]
+    at = _login(run("admin", mc_session=sid))
+    at = _open_entry(at, mid)
+    k = lambda *p: "me_" + mid + "_" + "_".join(str(x) for x in p)  # noqa: E731
+    at.button(key=k("allplay")).click().run()                      # "All players played"
+    assert all(at.session_state[k(p, "app")] for p in pl)
+    at.session_state[k("gk", ta)] = pl[0]                          # team A keeper
+    at.session_state[k("gk", tb)] = pl[3]                          # team B keeper
+    at.session_state[k("hs")], at.session_state[k("as")] = 1, 0
+    at.session_state[k(pl[1], "g")] = 1
+    at.run()
+    at.button(key=k("save")).click().run()
+    assert not at.exception and not at.error, [e.value for e in at.error]
+    cur.execute("select player_id, is_goalkeeper, clean_sheet from player_match_stats where match_id=%s and is_goalkeeper", (mid,))
+    got = {r[0]: r[2] for r in cur.fetchall()}
+    assert got == {pl[0]: True, pl[3]: None}   # A conceded 0 -> clean sheet; B conceded 1 -> none
+    cur.execute("select count(*) from player_match_stats where match_id=%s", (mid,))
+    assert cur.fetchone()[0] == 6
+    # two keepers for one team is rejected by the database as well
+    cur.execute("select version from matches where id=%s", (mid,))
+    v = cur.fetchone()[0]
+    import psycopg2
+    with pytest.raises(psycopg2.Error, match="one goalkeeper"):
+        devdb.as_admin(conn, "select save_match_result(%s,%s,'full_time',1,0,null,null,%s::jsonb)", (mid, v, json.dumps([
+            {"player_id": str(pl[0]), "team_id": str(ta), "is_goalkeeper": True}, {"player_id": str(pl[1]), "team_id": str(ta), "is_goalkeeper": True}])))

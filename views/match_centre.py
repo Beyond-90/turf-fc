@@ -100,7 +100,7 @@ def _detail(ds: Dataset, s: dict, m: dict) -> None:
             t = teams[tid]
             squad = [q for q in ds.session_squads(s["id"]) if q["team_id"] == tid]
             appeared = [q for q in squad if q["player_id"] in stats]
-            rows = "".join(f'<div class="ev"><span>{esc(ds.players[q["player_id"]]["name"])}</span></div>' for q in (appeared or squad))
+            rows = "".join(f'<div class="ev"><span>{esc(ds.players[q["player_id"]]["name"])}{" 🧤" if stats.get(q["player_id"], {}).get("is_goalkeeper") else ""}</span></div>' for q in (appeared or squad))
             note = "" if appeared else '<div class="muted" style="font-size:.7rem">Squad (appearances not recorded)</div>'
             render(f'<div class="card"><div style="display:flex;gap:.5rem;align-items:center">{crest(t, 28)}<b>{esc(t["team_name"])}</b></div>{note}{rows}</div>')
 

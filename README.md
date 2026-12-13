@@ -61,6 +61,7 @@ These cannot be proven locally; please tick them off after deploying:
 - [ ] With the anon key only (e.g. `curl` PostgREST `POST /rest/v1/players`) writes are rejected (RLS is tested on local Postgres roles, not over HTTP).
 - [ ] A score saved on one phone appears on another (up to ~15 s, or instantly after ⟳ Refresh).
 - [ ] Data survives closing the browser / restarting the app.
+- [ ] Run `database/setup_everything.sql` again after pulling updates (adds migration 0006: goalkeeper per match).
 - [ ] Layout check on a real iPhone Safari / Android Chrome (verified in headless Chromium at 360, 390 and 1280 px: no horizontal overflow).
 - [ ] Web fonts load (Barlow Condensed/Inter from Google Fonts; falls back to system fonts if blocked).
 

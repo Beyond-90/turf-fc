@@ -39,6 +39,17 @@ def _stepper(key: str, label: str | None = None, big: bool = False):
     c3.button("＋", key=key + "_p", on_click=_bump, args=(key, 1), use_container_width=True)
 
 
+def _set_all_played(mid: str, pids: list[str], value: bool):
+    for pid in pids:
+        st.session_state[_k(mid, pid, "app")] = value
+
+
+def _gk_changed(mid: str, tid: str):
+    pid = st.session_state.get(_k(mid, "gk", tid))
+    if pid:  # picking a goalkeeper means they played
+        st.session_state[_k(mid, pid, "app")] = True
+
+
 def _init(mid: str, m: dict, ds: Dataset, squads: list[dict]) -> None:
     if _k(mid, "base") in st.session_state:
         return
@@ -49,6 +60,8 @@ def _init(mid: str, m: dict, ds: Dataset, squads: list[dict]) -> None:
     st.session_state[_k(mid, "pa")] = m["away_penalty_score"] or 0
     st.session_state[_k(mid, "status")] = "full_time" if m["status"] == "scheduled" else m["status"]
     existing = {s["player_id"]: s for s in ds.stats if s["match_id"] == mid}
+    for tid in (m["home_team_id"], m["away_team_id"]):
+        st.session_state[_k(mid, "gk", tid)] = next((p for p, x in existing.items() if x["team_id"] == tid and x.get("is_goalkeeper")), None)
     for q in squads:
         s = existing.get(q["player_id"])
         pid = q["player_id"]
@@ -57,7 +70,6 @@ def _init(mid: str, m: dict, ds: Dataset, squads: list[dict]) -> None:
         st.session_state[_k(mid, pid, "a")] = s["assists"] if s else 0
         st.session_state[_k(mid, pid, "y")] = s["yellow_cards"] if s else 0
         st.session_state[_k(mid, pid, "r")] = s["red_cards"] if s else 0
-        st.session_state[_k(mid, pid, "cs")] = bool(s and s.get("clean_sheet"))
 
 
 @st.fragment
@@ -108,9 +120,15 @@ def match_entry(mid: str) -> None:
                 _stepper(_k(mid, "pa"))
             pens = (st.session_state[_k(mid, "ph")], st.session_state[_k(mid, "pa")])
 
+        st.markdown("##### Goalkeepers")
+        g1, g2 = st.columns(2)
+        for col, team in ((g1, home), (g2, away)):
+            opts = [None] + [q["player_id"] for q in squads if q["team_id"] == team["id"]]
+            col.selectbox(f'{team["team_name"]} GK', opts, key=_k(mid, "gk", team["id"]), format_func=lambda i: "— none —" if i is None else ds.players[i]["name"], placeholder="Select GK",
+                          on_change=_gk_changed, args=(mid, team["id"]))
+        st.caption("A recorded goalkeeper gets a clean sheet automatically when their team concedes 0 in a full-time match.")
         st.markdown("##### Players")
-        gk_ids = {q["player_id"] for q in squads if (q.get("assigned_position") or ds.players[q["player_id"]].get("preferred_position")) == "GK"}
-        tabs = st.tabs(["Played", "Goals", "Assists", "Yellow", "Red", "Clean sheet"])
+        tabs = st.tabs(["Played", "Goals", "Assists", "Yellow", "Red"])
         by_team = [(home, [q for q in squads if q["team_id"] == home["id"]]), (away, [q for q in squads if q["team_id"] == away["id"]])]
 
         def rows(tab, kind):
@@ -124,23 +142,23 @@ def match_entry(mid: str) -> None:
                         pid = q["player_id"]
                         name = ds.players[pid]["name"]
                         if kind == "app":
-                            st.checkbox(name, key=_k(mid, pid, "app"))
-                        elif kind == "cs":
-                            if pid in gk_ids:
-                                st.checkbox(f"{name} (GK)", key=_k(mid, pid, "cs"))
+                            is_gk = st.session_state.get(_k(mid, "gk", team["id"])) == pid
+                            st.checkbox(name + (" 🧤" if is_gk else ""), key=_k(mid, pid, "app"))
                         else:
                             a, b = st.columns([1.3, 1.7])
                             played = st.session_state[_k(mid, pid, "app")]
                             a.markdown(f'<div class="entry-name">{esc(name)}{"" if played else " <span class=muted>(not marked played)</span>"}</div>', unsafe_allow_html=True)
                             with b:
                                 _stepper(_k(mid, pid, kind))
-                if kind == "cs" and not gk_ids:
-                    st.caption("No goalkeepers set for these squads (set a position of GK on the player or squad). Clean sheets stay 'not recorded'.")
 
+        with tabs[0]:
+            all_ids = [q["player_id"] for q in squads]
+            b1, b2 = st.columns(2)
+            b1.button("✅ All played", key=_k(mid, "allplay"), on_click=_set_all_played, args=(mid, all_ids, True), use_container_width=True)
+            b2.button("Clear all", key=_k(mid, "noplay"), on_click=_set_all_played, args=(mid, all_ids, False), use_container_width=True)
         rows(tabs[0], "app")
         for tab, (code, _label, _f) in zip(tabs[1:5], FIELDS):
             rows(tab, code)
-        rows(tabs[5], "cs")
 
     # attribution summary
     def attributed(team):
@@ -157,9 +175,13 @@ def match_entry(mid: str) -> None:
             played = st.session_state[_k(mid, pid, "app")]
             if not played and any(vals.values()):
                 problems.append(f"{ds.players[pid]['name']} has statistics but isn't marked as played.")
+            is_gk = st.session_state.get(_k(mid, "gk", q["team_id"])) == pid
+            if is_gk and not played:
+                problems.append(f"{ds.players[pid]['name']} is the goalkeeper but isn't marked as played.")
             if played:
-                stats.append({"player_id": pid, "team_id": q["team_id"], **vals,
-                              "clean_sheet": True if st.session_state[_k(mid, pid, "cs")] else None})
+                conceded = as_ if q["team_id"] == home["id"] else hs
+                stats.append({"player_id": pid, "team_id": q["team_id"], **vals, "is_goalkeeper": is_gk,
+                              "clean_sheet": True if (is_gk and status == "full_time" and conceded == 0) else None})
         score = (hs, as_) if status not in ("scheduled", "cancelled") else (None, None)
         if status in ("scheduled", "cancelled") and (hs or as_ or stats):
             problems.append(f"A {STATUS_LABELS[status].lower()} match can't have scores or stats. Set the scores to 0 and untick players, or choose another status.")
