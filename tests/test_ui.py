@@ -257,3 +257,43 @@ def test_mark_all_played_and_goalkeeper_gets_auto_clean_sheet():
     with pytest.raises(psycopg2.Error, match="one goalkeeper"):
         devdb.as_admin(conn, "select save_match_result(%s,%s,'full_time',1,0,null,null,%s::jsonb)", (mid, v, json.dumps([
             {"player_id": str(pl[0]), "team_id": str(ta), "is_goalkeeper": True}, {"player_id": str(pl[1]), "team_id": str(ta), "is_goalkeeper": True}])))
+
+
+def test_create_tournament_by_pasting_roster_and_bulk_squad_edit():
+    conn = devdb.start()
+    cur = conn.cursor()
+    roster = "Team 1 - black\nRongeet\nAishik\nAmandeep 5\n\nTeam 2 - red\nDimpy\nDeepak\n\nTeam 3 - blue\nSoham\nsanjiv friend gk\n"
+    at = _login(run("admin"))
+    at.text_area(key="cs_roster").set_value(roster).run()
+    assert not at.exception, [e.value for e in at.exception]
+    at.text_input(key="cs_name").set_value("[TEST] Paste").run()
+    at.number_input(key="cs_half").set_value(11.0)
+    at.number_input(key="cs_ht").set_value(1.5)
+    at.number_input(key="cs_gap").set_value(3.0).run()
+    assert any("210 min" in m.value for m in at.markdown)           # auto-buffer fills the booking exactly
+    at.button(key="cs_go").click().run()
+    assert not at.exception and not at.error, [e.value for e in at.error]
+    cur.execute("select id, half_duration, halftime_duration, buffer_duration, auction_budget from sessions where name='[TEST] Paste'")
+    sid, half, ht, buf, _ = cur.fetchone()
+    assert (float(half), float(ht), float(buf)) == (11.0, 1.5, 27.5)
+    cur.execute("select t.team_name, p.name, s.auction_price, s.is_captain from squads s join teams t on t.id=s.team_id join players p on p.id=s.player_id "
+                "where s.session_id=%s order by 1,2", (sid,))
+    got = cur.fetchall()
+    assert ("Team Rongeet", "Amandeep", 5, False) in got and ("Team Rongeet", "Rongeet", 0, True) in got
+    assert ("Team Soham", "SANJIV GK", 0, False) in got                 # matched the existing registry player, no duplicate
+    cur.execute("select count(*) from players where lower(name)='sanjiv friend gk' or lower(name)='sanjiv friend'"); assert cur.fetchone()[0] == 0
+    cur.execute("select count(*), count(*) filter (where match_stage='final') from matches where session_id=%s", (sid,)); assert cur.fetchone() == (7, 1)
+    # bulk squad edit RPC: swap two players between full-ish teams, atomically
+    cur.execute("select s.id, t.id from squads s join teams t on t.id=s.team_id join players p on p.id=s.player_id where s.session_id=%s and p.name in ('AISHIK','DEEPAK') order by p.name", (sid,))
+    (a_id, ta), (d_id, td) = cur.fetchall()
+    rows = [{"id": str(a_id), "team_id": str(td), "auction_price": 9, "assigned_position": "", "is_captain": False},
+            {"id": str(d_id), "team_id": str(ta), "auction_price": 8, "assigned_position": "DEF", "is_captain": False}]
+    devdb.as_admin(conn, "select update_squad_rows(%s, %s::jsonb)", (sid, json.dumps(rows)))
+    cur.execute("select p.name, t.team_name, s.auction_price from squads s join teams t on t.id=s.team_id join players p on p.id=s.player_id where s.id in (%s,%s) order by 1", (a_id, d_id))
+    assert cur.fetchall() == [("AISHIK", "Team Dimpy", 9), ("DEEPAK", "Team Rongeet", 8)]
+    # the editor renders for that session
+    at.query_params["p"] = "auction"
+    at.session_state["au_session"] = sid
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("Edit squads" in m.value for m in at.markdown)

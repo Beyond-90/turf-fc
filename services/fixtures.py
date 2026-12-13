@@ -10,20 +10,33 @@ from datetime import datetime, timedelta
 FORMATS = {
     "double_round_robin_final": {"label": "Double round robin + final", "legs": 2},
     "single_round_robin_final": {"label": "Single round robin + final", "legs": 1},
+    "triple_round_robin_final": {"label": "Triple round robin + final", "legs": 3},
 }
+
+
+def fmt_min(x) -> str:
+    """12.5 -> '12.5', 11.0 -> '11'."""
+    return f"{float(x):g}"
+
+
+def auto_buffer(timing: "Timing", league_matches: int, final_required: bool) -> float:
+    """Buffer that exactly fills the booking after play, half-times and changeovers (never negative)."""
+    n = league_matches + (1 if final_required else 0)
+    used = n * (2 * timing.half_minutes + timing.halftime_minutes) + max(n - 1, 0) * timing.break_minutes
+    return max(round(timing.booking_minutes - used, 1), 0.0)
 
 
 @dataclass(frozen=True)
 class Timing:
     start: datetime          # tz-aware kickoff of match 1
-    booking_minutes: int = 210
-    half_minutes: int = 10
-    halftime_minutes: int = 5
-    break_minutes: int = 5
-    buffer_minutes: int = 5
+    booking_minutes: float = 210
+    half_minutes: float = 10
+    halftime_minutes: float = 5
+    break_minutes: float = 5
+    buffer_minutes: float = 5
 
     @property
-    def match_minutes(self) -> int:
+    def match_minutes(self) -> float:
         """Length of one match slot incl. half-time (kickoff -> full time)."""
         return 2 * self.half_minutes + self.halftime_minutes
 

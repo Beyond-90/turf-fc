@@ -15,6 +15,10 @@ Everyone with the URL can *view*. Only signed-in administrators can *change* any
 ### Adding more admins (invite link)
 Admin → **Admins** tab → *Create invite link* → send the link. The person opens it, creates an account, confirms their email, then signs in (the invite code is pre-filled). Links are single-use, expire (default 7 days) and only a hash is stored. Admins can remove other admins from the same tab.
 
+### Creating a tournament (fast path)
+Admin → Sessions → **Create a new tournament**: set name/date/format and timings (fractions like 1.5 min work; "Fill the rest of the booking as buffer" keeps you at exactly your booking length), then **paste the team list** (a "Team 1 - black" line, then names; first name = captain = team name; optional prices like "Kundan 66"). Players are matched to the registry (case/spelling tolerant) and new ones are created. A live schedule preview shows before you click Create. Everything (session, teams, players, squads, fixtures) is created in one atomic step.
+Squads afterwards: More → Auction & Squads → **Edit squads** table (transfer, price, position, captain, remove — saved atomically).
+
 ## 2. Run locally
 ```bash
 python3 -m venv .venv && source .venv/bin/activate

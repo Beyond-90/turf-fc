@@ -74,25 +74,51 @@ def render_auction() -> None:
                                                         "assigned_position": pos or None, "is_captain": cap}), "Player added"):
                 st.rerun()
     if squads:
-        st.markdown("**Edit, transfer or remove**")
-        sq_id = st.selectbox("Squad member", [x["id"] for x in squads], key="au_edit",
-                             format_func=lambda i: next(f'{ds.players[x["player_id"]]["name"]} — {name.get(x["team_id"], "?")} ({x["auction_price"]})' for x in squads if x["id"] == i))
-        cur = next(x for x in squads if x["id"] == sq_id)
-        with st.form(f"edit_squad_{sq_id}"):
-            c1, c2 = st.columns(2)
-            nt = c1.selectbox("Team", list(name), index=list(name).index(cur["team_id"]) if cur["team_id"] in name else 0, format_func=name.get)
-            np_ = c2.number_input("Price", 0, 10000, int(cur["auction_price"]), step=1)
-            pos = st.selectbox("Position", POSITIONS, index=POSITIONS.index(cur.get("assigned_position") or ""))
-            cap = st.checkbox("Captain", value=bool(cur.get("is_captain")))
-            c3, c4 = st.columns(2)
-            save = c3.form_submit_button("Save changes", type="primary", use_container_width=True)
-            remove = c4.form_submit_button("Remove from squad", use_container_width=True)
-        if save:
-            errs = validate_allocation(squads, s["id"], cur["player_id"], nt, int(np_), s["auction_budget"], editing_squad_id=sq_id)
-            if errs:
-                for e in errs:
-                    st.error(e)
-            elif run_write(lambda: db.update("squads", {"id": sq_id}, {"team_id": nt, "auction_price": int(np_), "assigned_position": pos or None, "is_captain": cap}), "Squad updated"):
-                st.rerun()
-        if remove and run_write(lambda: db.delete("squads", {"id": sq_id}), "Removed from squad"):
-            st.rerun()
+        _squad_editor(s["id"])
+
+
+@st.fragment
+def _squad_editor(sid: str) -> None:
+    """One table for everything: change team (transfer), price, position, captain, or tick Remove. Saved atomically."""
+    import pandas as pd
+    from services.statistics import Dataset
+    ds = Dataset.from_snapshot(db.load_snapshot())
+    s = ds.sessions[sid]
+    teams = ds.session_teams(sid)
+    tname = {t["id"]: t["team_name"] for t in teams}
+    tid_by_name = {v: k for k, v in tname.items()}
+    rows = [x for x in ds.session_squads(sid)]
+    rows.sort(key=lambda x: (list(tname).index(x["team_id"]) if x["team_id"] in tname else 99, -x["auction_price"]))
+    df = pd.DataFrame([{"Player": ds.players[x["player_id"]]["name"], "Team": tname.get(x["team_id"], "?"), "Price": int(x["auction_price"]),
+                        "Position": x.get("assigned_position") or "", "Captain": bool(x.get("is_captain")), "Remove": False} for x in rows],
+                      index=[x["id"] for x in rows])
+    st.markdown("**Edit squads** — change a cell, then Save. Pick another Team to transfer; tick Remove to drop a player.")
+    ver = st.session_state.setdefault("se_ver", 0)
+    edited = st.data_editor(df, key=f"se_{sid}_{ver}", use_container_width=True, num_rows="fixed", column_config={
+        "Player": st.column_config.TextColumn(disabled=True),
+        "Team": st.column_config.SelectboxColumn(options=list(tid_by_name), required=True),
+        "Price": st.column_config.NumberColumn(min_value=0, step=1, format="%d"),
+        "Position": st.column_config.SelectboxColumn(options=POSITIONS),
+        "Captain": st.column_config.CheckboxColumn(), "Remove": st.column_config.CheckboxColumn()})
+    over = False
+    summary = []
+    for t in teams:
+        e = edited[(edited["Team"] == t["team_name"]) & (~edited["Remove"])]
+        spent = int(e["Price"].sum())
+        over |= spent > s["auction_budget"]
+        summary.append(f'<span class="pill {"warn" if spent > s["auction_budget"] else "ft"}">{esc(t["team_name"])}: {spent}/{s["auction_budget"]} · {len(e)} players</span>')
+    render('<div style="display:flex;gap:.3rem;flex-wrap:wrap;margin:.3rem 0">' + "".join(summary) + "</div>")
+    if over:
+        st.error("A team is over budget — fix prices before saving.")
+    if st.button("Save squad changes", type="primary", use_container_width=True, disabled=over, key=f"se_save_{sid}"):
+        changed = []
+        for sq_id in df.index:
+            a, b = df.loc[sq_id], edited.loc[sq_id]
+            if not a.equals(b):
+                changed.append({"id": sq_id, "team_id": tid_by_name[b["Team"]], "auction_price": int(b["Price"]),
+                                "assigned_position": b["Position"] or None, "is_captain": bool(b["Captain"]), "remove": bool(b["Remove"])})
+        if not changed:
+            st.info("No changes to save.")
+        elif run_write(lambda: db.rpc("update_squad_rows", {"p_session": sid, "p_rows": changed}), f"{len(changed)} change(s) saved"):
+            st.session_state["se_ver"] = ver + 1
+            st.rerun(scope="app")

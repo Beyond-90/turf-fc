@@ -7,10 +7,11 @@ import streamlit as st
 from components.ui import banner, esc, render, section
 from services import database as db
 from services import export
-from services.fixtures import FORMATS, Timing, fixtures_to_payload, generate_fixtures, time_budget
+from services.fixtures import FORMATS, Timing, auto_buffer, fixtures_to_payload, fmt_min, generate_fixtures, time_budget
 from services.statistics import Dataset
 from services.timeutil import combine_ist, fmt_time, now_ist, parse_date, parse_time
 from services.tournament import SESSION_STATUSES
+from services.roster import parse_roster, roster_problems
 from services.validation import validate_session_config
 from .common import featured_session, load, pick_session, run_write, setting
 
@@ -92,67 +93,136 @@ def _team_admins(snap: dict) -> None:
 
 
 def _timing(s: dict) -> Timing:
-    return Timing(start=combine_ist(parse_date(s["session_date"]), parse_time(s["start_time"])), booking_minutes=s["booking_duration"],
-                  half_minutes=s["half_duration"], halftime_minutes=s["halftime_duration"], break_minutes=s["match_break_duration"],
-                  buffer_minutes=s["buffer_duration"])
+    return Timing(start=combine_ist(parse_date(s["session_date"]), parse_time(s["start_time"])), booking_minutes=float(s["booking_duration"]),
+                  half_minutes=float(s["half_duration"]), halftime_minutes=float(s["halftime_duration"]), break_minutes=float(s["match_break_duration"]),
+                  buffer_minutes=float(s["buffer_duration"]))
 
 
 def _budget_table(tb: dict) -> None:
     render(f'<div class="card"><div class="grid g4" style="grid-template-columns:repeat(2,1fr)">'
-           f'<div><span class="muted">Playing</span><br><b class="num">{tb["playing"]} min</b></div><div><span class="muted">Half-time breaks</span><br><b class="num">{tb["halftime"]} min</b></div>'
-           f'<div><span class="muted">Match changeovers</span><br><b class="num">{tb["breaks"]} min</b></div><div><span class="muted">Buffer</span><br><b class="num">{tb["buffer"]} min</b></div></div>'
-           f'<div style="margin-top:.5rem">Total <b class="num lime">{tb["total"]} min</b> of {tb["booking"]} min booked · ends {fmt_time(tb["ends"])}</div></div>')
+           f'<div><span class="muted">Playing</span><br><b class="num">{fmt_min(tb["playing"])} min</b></div><div><span class="muted">Half-time breaks</span><br><b class="num">{fmt_min(tb["halftime"])} min</b></div>'
+           f'<div><span class="muted">Match changeovers</span><br><b class="num">{fmt_min(tb["breaks"])} min</b></div><div><span class="muted">Buffer</span><br><b class="num">{fmt_min(tb["buffer"])} min</b></div></div>'
+           f'<div style="margin-top:.5rem">Total <b class="num lime">{fmt_min(tb["total"])} min</b> of {fmt_min(tb["booking"])} min booked · ends {fmt_time(tb["ends"])}</div></div>')
     if not tb["fits"]:
-        banner(f"⚠️ Exceeds the booking by {tb['overrun']} minutes. Shorten matches/breaks or extend the booking.", "err")
+        banner(f"⚠️ Exceeds the booking by {fmt_min(tb['overrun'])} minutes. Shorten matches/breaks or extend the booking.", "err")
     else:
-        banner(f"✅ Fits the booking ({tb['spare']} min spare).", "ok")
+        banner(f"✅ Fits the booking ({fmt_min(tb['spare'])} min spare).", "ok")
 
 
+def _fx_preview(fx: list[dict], names: dict) -> None:
+    render('<div class="card">' + "".join(
+        f'<div class="ev"><span class="muted" style="width:3.2rem">{"Final" if f["match_stage"] == "final" else "#" + str(f["match_number"])}</span>'
+        f'<span>{esc(names.get(f["home_team_id"], "Rank 1"))} vs {esc(names.get(f["away_team_id"], "Rank 2"))}</span>'
+        f'<span class="muted" style="margin-left:auto">{fmt_time(f["scheduled_start"])}–{fmt_time(f["scheduled_end"])}</span></div>' for f in fx) + "</div>")
+
+
+@st.fragment
 def _create_session(ds: Dataset) -> None:
-    with st.expander("➕ Create a new session"):
-        n = st.number_input("Number of teams", 2, 8, 3, key="new_n")
-        with st.form("create_session"):
-            name = st.text_input("Session name", placeholder="Matchday 2")
-            c1, c2 = st.columns(2)
-            date = c1.date_input("Date", now_ist().date())
-            venue = c2.text_input("Turf / venue")
-            start = c1.time_input("Booking start", dtime(17, 0), step=300)
-            booking = c2.number_input("Booking duration (min)", 30, 600, 210, step=5)
-            fmt = st.selectbox("Tournament format", list(FORMATS), format_func=lambda k: FORMATS[k]["label"])
-            c3, c4 = st.columns(2)
-            half = c3.number_input("Half length (min)", 1, 45, 10)
-            ht = c4.number_input("Half-time (min)", 0, 30, 5)
-            brk = c3.number_input("Break between matches (min)", 0, 30, 5)
-            buf = c4.number_input("Additional buffer (min)", 0, 60, 5)
-            c5, c6 = st.columns(2)
-            budget = c5.number_input("Auction budget per team", 0, 10000, 120)
-            final = c6.checkbox("Final required", True)
-            status = st.selectbox("Status", SESSION_STATUSES, index=0)
-            st.markdown("**Teams**")
-            teams = []
+    """Create a whole tournament in one go. Live (non-form) widgets inside a fragment: previews update instantly without rerunning the page."""
+    with st.expander("➕ Create a new tournament", expanded=not ds.sessions):
+        name = st.text_input("Tournament name", placeholder="December Tournament", key="cs_name")
+        c1, c2 = st.columns(2)
+        date = c1.date_input("Date", now_ist().date(), key="cs_date")
+        start = c2.time_input("Booking start", dtime(17, 0), step=300, key="cs_start")
+        venue = c1.text_input("Turf / venue", key="cs_venue")
+        booking = c2.number_input("Booking length (min)", 30, 720, 210, step=5, key="cs_booking")
+
+        st.markdown("**Format**")
+        fmt = st.selectbox("Tournament format", list(FORMATS), format_func=lambda k: FORMATS[k]["label"], key="cs_fmt")
+        final = st.checkbox("Play a final (top 2 after the league)", True, key="cs_final")
+        c3, c4 = st.columns(2)
+        half = c3.number_input("Each half (min)", 1.0, 45.0, 11.0, step=0.5, key="cs_half")
+        ht = c4.number_input("Half-time (min)", 0.0, 30.0, 1.5, step=0.5, key="cs_ht")
+        gap = c3.number_input("Gap between matches (min)", 0.0, 30.0, 3.0, step=0.5, key="cs_gap")
+        auto = st.checkbox("Fill the rest of the booking as buffer", True, key="cs_auto")
+        buf_in = st.number_input("Buffer (min)", 0.0, 120.0, 5.0, step=0.5, key="cs_buf", disabled=auto)
+        c5, c6 = st.columns(2)
+        budget = c5.number_input("Auction budget per team", 0, 10000, 120, key="cs_budget")
+        status = c6.selectbox("Status", SESSION_STATUSES, index=SESSION_STATUSES.index("upcoming"), key="cs_status")
+
+        st.markdown("**Teams & players**")
+        mode = st.radio("How do you want to add them?", ["Paste the team list", "Type team names only"], horizontal=True, key="cs_mode", label_visibility="collapsed")
+        teams: list[dict] = []
+        if mode == "Paste the team list":
+            st.caption("Paste like this — a line per team starting with “Team”, the colour after the dash, then players. **The first name is the captain** "
+                       "(team name = captain). Optional price after a name: “Kundan 66”.")
+            text = st.text_area("Team list", height=230, key="cs_roster", placeholder="Team 1 - black\nRongeet\naishik\nbhaswar\n\nTeam 2 - red\nDimpy\ndeepak\n...")
+            reg = [{"id": p["id"], "name": p["name"], "preferred_position": p.get("preferred_position")} for p in ds.players.values()]
+            parsed = parse_roster(text, reg) if text.strip() else []
+            tag = format(abs(hash(text)) % 10**8, "x")
+            for i, t in enumerate(parsed):
+                with st.container(border=True):
+                    a1, a2 = st.columns([3, 1])
+                    t["team_name"] = a1.text_input("Team name", t["team_name"], key=f"cs_tn_{tag}_{i}").strip()
+                    t["primary_colour"] = a2.color_picker("Shirt", t["primary_colour"], key=f"cs_tc_{tag}_{i}")
+                    chips = "".join(f'<span class="pill {"" if p["matched"] else "gold"}" style="margin:2px">{"© " if p["is_captain"] else ""}{esc(p["name"])}'
+                                    f'{"" if p["matched"] else " · new"}{" · " + str(p["price"]) + " cr" if p["price"] else ""}</span>' for p in t["players"])
+                    render(f'<div>{chips}</div>')
+                    t["captain_is_playing"] = st.checkbox("Captain also plays", True, key=f"cs_cp_{tag}_{i}")
+                    if not t["captain_is_playing"]:
+                        t["players"] = [p for p in t["players"] if not p["is_captain"]]
+                teams.append(t)
+            if parsed:
+                st.caption("“new” players are added to the player registry automatically; existing ones are matched by name (spelling/case tolerant).")
+        else:
+            n = st.number_input("Number of teams", 2, 8, 3, key="cs_n")
             for i in range(int(n)):
-                a, b, c = st.columns([2, 2, 1])
-                tn = a.text_input(f"Team {i + 1} name", DEFAULT_TEAMS[i][0], key=f"nt_name_{i}")
-                cap = b.text_input("Captain", key=f"nt_cap_{i}")
-                col = c.color_picker("Colour", DEFAULT_TEAMS[i][1], key=f"nt_col_{i}")
-                play = st.checkbox("Captain also plays", key=f"nt_play_{i}")
-                teams.append({"team_name": tn.strip(), "captain_name": cap.strip() or None, "captain_is_playing": play, "primary_colour": col})
-            go = st.form_submit_button("Create session", type="primary", use_container_width=True)
-        if go:
-            timing = Timing(start=combine_ist(date, start), booking_minutes=int(booking), half_minutes=int(half), halftime_minutes=int(ht),
-                            break_minutes=int(brk), buffer_minutes=int(buf))
-            n_league = len(generate_fixtures([str(i) for i in range(len(teams))], timing, fmt, False))
-            errs, warns = validate_session_config(name, teams, timing, n_league, final, int(budget))
-            for e in errs:
+                a1, a2, a3 = st.columns([2, 2, 1])
+                tn = a1.text_input(f"Team {i + 1} name", DEFAULT_TEAMS[i][0], key=f"cs_mn_{i}")
+                cap = a2.text_input("Captain", key=f"cs_mc_{i}")
+                col = a3.color_picker("Shirt", DEFAULT_TEAMS[i][1], key=f"cs_mcol_{i}")
+                teams.append({"team_name": tn.strip(), "captain_name": cap.strip() or None, "captain_is_playing": False,
+                              "primary_colour": col, "secondary_colour": "#F4F7F2", "players": []})
+            st.caption("Add players afterwards in More → Auction & Squads (or use the paste option above).")
+
+        # ---- live schedule preview
+        n_teams = len(teams)
+        if n_teams >= 2 and len({t["team_name"].lower() for t in teams}) == n_teams:
+            base = Timing(start=combine_ist(date, start), booking_minutes=float(booking), half_minutes=float(half), halftime_minutes=float(ht),
+                          break_minutes=float(gap), buffer_minutes=0.0)
+            n_league = len(generate_fixtures([str(i) for i in range(n_teams)], base, fmt, False))
+            buf = auto_buffer(base, n_league, final) if auto else float(buf_in)
+            timing = Timing(**{**base.__dict__, "buffer_minutes": buf})
+            tb = time_budget(timing, n_league, final)
+            st.markdown("**Schedule preview**")
+            _budget_table(tb)
+            fx = generate_fixtures([str(i) for i in range(n_teams)], timing, fmt, final)
+            _fx_preview(fx, {str(i): t["team_name"] for i, t in enumerate(teams)})
+        else:
+            timing = fx = None
+            st.caption("Add at least two uniquely named teams to see the schedule.")
+
+        if st.button("Create tournament", type="primary", use_container_width=True, key="cs_go"):
+            errs = [] if timing else ["Add at least two uniquely named teams."]
+            errs += roster_problems(teams) if mode == "Paste the team list" and teams else []
+            if timing:
+                e2, warns = validate_session_config(name, teams, timing, n_league, final, int(budget))
+                errs += e2
+                for w in warns:
+                    st.warning(w)
+            for t in teams:
+                spent = sum(p.get("price", 0) for p in t.get("players", []))
+                if spent > budget:
+                    errs.append(f"{t['team_name']}: prices total {spent}, over the {budget} budget.")
+            for e in dict.fromkeys(errs):
                 st.error(e)
-            for w in warns:
-                st.warning(w)
-            if not errs and run_write(lambda: db.rpc("create_session_with_teams", {"p_session": {
-                    "name": name.strip(), "session_date": str(date), "venue": venue.strip(), "start_time": start.strftime("%H:%M"),
-                    "booking_duration": int(booking), "tournament_format": fmt, "half_duration": int(half), "halftime_duration": int(ht),
-                    "match_break_duration": int(brk), "buffer_duration": int(buf), "auction_budget": int(budget), "final_required": final,
-                    "status": status}, "p_teams": teams}), "Session created"):
-                st.rerun()
+            if not errs:
+                payload_teams = [{**{k: t[k] for k in ("team_name", "captain_name", "captain_is_playing", "primary_colour", "secondary_colour") if k in t},
+                                  "players": [{"name": p["name"], "player_id": p.get("player_id"), "price": p.get("price", 0), "position": p.get("position"),
+                                               "is_captain": p["is_captain"]} for p in t.get("players", [])]} for t in teams]
+                payload_fx = [{"match_number": f["match_number"], "match_stage": f["match_stage"],
+                               "home_idx": int(f["home_team_id"]) if f["home_team_id"] is not None else None,
+                               "away_idx": int(f["away_team_id"]) if f["away_team_id"] is not None else None,
+                               "scheduled_start": f["scheduled_start"].isoformat(), "scheduled_end": f["scheduled_end"].isoformat()} for f in fx]
+                session = {"name": name.strip(), "session_date": str(date), "venue": venue.strip(), "start_time": start.strftime("%H:%M"),
+                           "booking_duration": int(booking), "tournament_format": fmt, "half_duration": float(half), "halftime_duration": float(ht),
+                           "match_break_duration": float(gap), "buffer_duration": buf, "auction_budget": int(budget), "final_required": final, "status": status}
+                holder = {}
+                if run_write(lambda: holder.update(sid=db.rpc("create_session_full", {"p_session": session, "p_teams": payload_teams, "p_fixtures": payload_fx})),
+                             "Tournament created"):
+                    st.session_state["ad_session"] = holder["sid"]
+                    st.session_state["mc_session"] = holder["sid"]
+                    st.rerun(scope="app")
 
 
 def _manage_session(ds: Dataset, s: dict) -> None:
@@ -171,20 +241,26 @@ def _manage_session(ds: Dataset, s: dict) -> None:
         fmt = st.selectbox("Format", list(FORMATS), index=list(FORMATS).index(s["tournament_format"]) if s["tournament_format"] in FORMATS else 0,
                            format_func=lambda k: FORMATS[k]["label"])
         c3, c4 = st.columns(2)
-        half = c3.number_input("Half (min)", 1, 45, s["half_duration"])
-        ht = c4.number_input("Half-time (min)", 0, 30, s["halftime_duration"])
-        brk = c3.number_input("Break (min)", 0, 30, s["match_break_duration"])
-        buf = c4.number_input("Buffer (min)", 0, 60, s["buffer_duration"])
+        half = c3.number_input("Half (min)", 1.0, 45.0, float(s["half_duration"]), step=0.5)
+        ht = c4.number_input("Half-time (min)", 0.0, 30.0, float(s["halftime_duration"]), step=0.5)
+        brk = c3.number_input("Gap between matches (min)", 0.0, 30.0, float(s["match_break_duration"]), step=0.5)
+        buf = c4.number_input("Buffer (min)", 0.0, 120.0, float(s["buffer_duration"]), step=0.5)
+        autobuf = st.checkbox("Set buffer to fill the rest of the booking", False)
         budget = c3.number_input("Auction budget", 0, 10000, s["auction_budget"])
         final = c4.checkbox("Final required", s["final_required"])
         status = st.selectbox("Status", SESSION_STATUSES, index=SESSION_STATUSES.index(s["status"]))
         save = st.form_submit_button("Save session", type="primary", use_container_width=True, disabled=locked)
-    if save and run_write(lambda: db.update("sessions", {"id": sid}, {
-            "name": name.strip(), "session_date": str(date), "venue": venue.strip(), "start_time": start.strftime("%H:%M"),
-            "booking_duration": int(booking), "tournament_format": fmt, "half_duration": int(half), "halftime_duration": int(ht),
-            "match_break_duration": int(brk), "buffer_duration": int(buf), "auction_budget": int(budget), "final_required": final, "status": status}),
-            "Session saved"):
-        st.rerun()
+    if save:
+        if autobuf:
+            n_l = len(generate_fixtures([t["id"] for t in ds.session_teams(sid)], _timing(s), fmt, False)) if len(ds.session_teams(sid)) >= 2 else 0
+            buf = auto_buffer(Timing(start=combine_ist(date, start), booking_minutes=float(booking), half_minutes=float(half), halftime_minutes=float(ht),
+                                     break_minutes=float(brk), buffer_minutes=0.0), n_l, final)
+        if run_write(lambda: db.update("sessions", {"id": sid}, {
+                "name": name.strip(), "session_date": str(date), "venue": venue.strip(), "start_time": start.strftime("%H:%M"),
+                "booking_duration": int(booking), "tournament_format": fmt, "half_duration": float(half), "halftime_duration": float(ht),
+                "match_break_duration": float(brk), "buffer_duration": float(buf), "auction_budget": int(budget), "final_required": final, "status": status}),
+                "Session saved"):
+            st.rerun()
 
     teams = ds.session_teams(sid)
     st.markdown("**Teams**")
@@ -209,11 +285,7 @@ def _manage_session(ds: Dataset, s: dict) -> None:
     matches = ds.session_matches(sid)
     if len(teams) >= 2:
         fx = generate_fixtures([t["id"] for t in teams], _timing(s), s["tournament_format"], s["final_required"])
-        tname = {t["id"]: t["team_name"] for t in teams}
-        render('<div class="card">' + "".join(
-            f'<div class="ev"><span class="muted" style="width:3.2rem">{"Final" if f["match_stage"] == "final" else "#" + str(f["match_number"])}</span>'
-            f'<span>{esc(tname.get(f["home_team_id"], "Rank 1"))} vs {esc(tname.get(f["away_team_id"], "Rank 2"))}</span>'
-            f'<span class="muted" style="margin-left:auto">{fmt_time(f["scheduled_start"])}–{fmt_time(f["scheduled_end"])}</span></div>' for f in fx) + "</div>")
+        _fx_preview(fx, {t["id"]: t["team_name"] for t in teams})
         played = any(m["status"] != "scheduled" or m["home_score"] is not None for m in matches)
         label = "Regenerate fixtures" if matches else "Generate fixtures"
         if played:
@@ -234,7 +306,23 @@ def _manage_session(ds: Dataset, s: dict) -> None:
 
 
 def _players(ds: Dataset) -> None:
-    with st.expander("➕ Add player"):
+    with st.expander("➕ Add many players at once"):
+        st.caption("One name per line. Add “, GK” to mark a goalkeeper. Names already in the registry are skipped.")
+        with st.form("bulk_players", clear_on_submit=True):
+            txt = st.text_area("Players", height=140, placeholder="Amandeep\nRohit, GK")
+            if st.form_submit_button("Add players", type="primary", use_container_width=True):
+                have = {p["name"].strip().lower() for p in ds.players.values()}
+                rows, seen = [], set()
+                for line in txt.splitlines():
+                    nm, _, pos = (x.strip() for x in line.partition(","))
+                    if nm and nm.lower() not in have and nm.lower() not in seen:
+                        seen.add(nm.lower())
+                        rows.append({"name": nm, "preferred_position": "GK" if pos.upper() == "GK" else None})
+                if not rows:
+                    st.info("Nothing new to add.")
+                elif run_write(lambda: db.insert("players", rows), f"{len(rows)} player(s) added"):
+                    st.rerun()
+    with st.expander("➕ Add one player (full details)"):
         with st.form("add_player", clear_on_submit=True):
             c1, c2 = st.columns(2)
             name = c1.text_input("Name")
