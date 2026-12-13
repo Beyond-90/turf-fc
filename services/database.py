@@ -155,9 +155,13 @@ def sign_up(email: str, password: str) -> str:
 
 def sign_in(email: str, password: str, invite_code: str | None = None) -> None:
     """Supabase Auth email+password; then verify (or claim) admin rights server-side."""
+    _password_login(email.strip(), password, email.strip(), invite_code)
+
+
+def _password_login(auth_email: str, password: str, display_email: str, invite_code: str | None = None) -> None:
     client = _new_client()
     try:
-        res = client.auth.sign_in_with_password({"email": email.strip(), "password": password})
+        res = client.auth.sign_in_with_password({"email": auth_email, "password": password})
     except Exception as exc:  # noqa: BLE001
         msg = str(exc).lower()
         if "invalid" in msg or "credentials" in msg:
@@ -177,8 +181,37 @@ def sign_in(email: str, password: str, invite_code: str | None = None) -> None:
         except Exception as exc:  # noqa: BLE001
             raise DatabaseError(getattr(exc, "message", None) or "This account is not an administrator.") from exc
     st.session_state[SESSION_KEY] = {"access_token": s.access_token, "refresh_token": s.refresh_token,
-                                     "expires_at": s.expires_at, "email": email.strip()}
+                                     "expires_at": s.expires_at, "email": display_email}
     _remember(s.refresh_token)
+
+
+# ---- optional "team passcode" login (internal use): everyone types their email + one shared passcode.
+# Behind it sits ONE shared Supabase admin account whose credentials live only in the host's environment variables.
+_FAILS: list[float] = []          # timestamps of recent wrong passcodes (process-wide)
+_LOCK_AFTER, _WINDOW = 10, 600.0  # 10 wrong passcodes within 10 minutes -> locked for the rest of the window
+
+
+def shared_login_enabled() -> bool:
+    return bool(_secret("ADMIN_PASSCODE") and _secret("SHARED_ADMIN_EMAIL") and _secret("SHARED_ADMIN_PASSWORD"))
+
+
+def sign_in_shared(email: str, passcode: str) -> None:
+    import hmac
+    import time
+    if not shared_login_enabled():
+        raise DatabaseError("Passcode sign-in is not set up.")
+    em = email.strip().lower()
+    if "@" not in em or "." not in em.split("@")[-1]:
+        raise DatabaseError("Enter your email address.")
+    now = time.time()
+    _FAILS[:] = [t for t in _FAILS if now - t < _WINDOW]
+    if len(_FAILS) >= _LOCK_AFTER:
+        raise DatabaseError("Too many wrong passcodes. Try again in a few minutes.")
+    if not hmac.compare_digest(passcode.encode(), str(_secret("ADMIN_PASSCODE")).encode()):
+        _FAILS.append(now)
+        time.sleep(1)
+        raise DatabaseError("Wrong passcode.")
+    _password_login(str(_secret("SHARED_ADMIN_EMAIL")), str(_secret("SHARED_ADMIN_PASSWORD")), em)
 
 
 def sign_out() -> None:

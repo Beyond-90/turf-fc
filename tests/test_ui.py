@@ -345,3 +345,24 @@ def test_admin_can_preapprove_a_permanent_admin_email():
     cur = devdb.start().cursor()
     cur.execute("select email from admin_allowlist where email='friend@example.test'")
     assert cur.fetchone()
+
+
+def test_team_passcode_login(monkeypatch):
+    from services import database as db
+    seen = {}
+    monkeypatch.setattr(db, "_secret", lambda n: {"ADMIN_PASSCODE": "12345", "SHARED_ADMIN_EMAIL": "t@x.test", "SHARED_ADMIN_PASSWORD": "pw"}.get(n))
+    monkeypatch.setattr(db, "_password_login", lambda a, p, d, c=None: (seen.update(a=a, p=p, d=d), db.st.session_state.__setitem__(db.SESSION_KEY, {"email": d, "access_token": "dev", "refresh_token": "dev", "expires_at": None})))
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    db._FAILS.clear()
+    with pytest.raises(db.DatabaseError, match="Wrong passcode"):
+        db.sign_in_shared("a@b.co", "nope")
+    with pytest.raises(db.DatabaseError, match="email"):
+        db.sign_in_shared("not-an-email", "12345")
+    db.sign_in_shared("  Friend@Mail.com ", "12345")
+    assert seen == {"a": "t@x.test", "p": "pw", "d": "friend@mail.com"}
+    for _ in range(10):
+        with pytest.raises(db.DatabaseError):
+            db.sign_in_shared("a@b.co", "bad")
+    with pytest.raises(db.DatabaseError, match="Too many"):
+        db.sign_in_shared("a@b.co", "12345")   # even the right passcode is refused while locked
+    db._FAILS.clear()

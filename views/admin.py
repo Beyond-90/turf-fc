@@ -37,6 +37,19 @@ def _login() -> None:
     section("Administrator", "sign in")
     st.caption("Viewing never needs a login. Admins sign in; new admins create an account using an invite link from an existing admin.")
     invite = st.query_params.get("invite", "")
+    if db.shared_login_enabled():
+        with st.form("team_login"):
+            st.markdown("**Team sign-in**")
+            em = st.text_input("Your email", autocomplete="email", key="tl_email")
+            code = st.text_input("Team passcode", type="password", key="tl_code")
+            if st.form_submit_button("Sign in", type="primary", use_container_width=True):
+                try:
+                    db.sign_in_shared(em, code)
+                except db.DatabaseError as e:
+                    st.error(str(e))
+                else:
+                    st.rerun()
+        st.caption("Or use a personal admin account:")
     t_in, t_up = st.tabs(["Sign in", "Create account"])
     with t_in:
         with st.form("login"):

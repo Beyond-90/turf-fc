@@ -87,3 +87,10 @@ These cannot be proven locally; please tick them off after deploying:
 
 ## Layout
 `app.py` router · `views/` pages · `components/` HTML/SVG UI · `services/` logic (`database.py` is the only network code) · `database/` migrations + seed · `assets/styles.css` · `tests/` · `scripts/` backup & dev tools. Design notes: `IMPLEMENTATION_PLAN.md`.
+
+## Team passcode login (internal use)
+
+Optional. Set `ADMIN_PASSCODE`, `SHARED_ADMIN_EMAIL`, `SHARED_ADMIN_PASSWORD` as environment variables (never in the repo) and run
+`database/make_shared_admin.sql` once. Admins then sign in with just their email + the team passcode. Trade-offs: anyone who knows the
+passcode can edit or delete data, and the audit log records the shared account rather than the individual (the typed email is shown in the app only).
+10 wrong passcodes in 10 minutes lock sign-in for the rest of that window.
