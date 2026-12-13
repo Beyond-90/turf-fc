@@ -190,3 +190,11 @@ input,textarea,select,[data-baseweb="select"] *{font-size:16px!important;}
 @keyframes pulse{0%,100%{opacity:1;}50%{opacity:.25;}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;}}
 html,body{overflow-x:hidden;}
+
+/* ---------- hide Streamlit Community Cloud overlays (viewer badge / "Manage app" / profile avatar) so they never cover the bottom nav.
+   Class names are hashed and change between releases, so match on stable substrings. */
+[class*="viewerBadge"],[class*="ViewerBadge"],[class*="_profileContainer"],[class*="_profilePreview"],
+[data-testid="appCreatorAvatar"],[data-testid="manage-app-button"],[data-testid="stStatusWidget"],
+.stAppDeployButton,[data-testid="stAppDeployButton"],a[href*="streamlit.io/cloud"],a[href^="https://streamlit.io"][target="_blank"]{display:none!important;visibility:hidden!important;}
+/* keep content clear of the bar + iOS home indicator */
+.block-container{padding-bottom:calc(7.5rem + env(safe-area-inset-bottom))!important;}
